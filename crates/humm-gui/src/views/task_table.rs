@@ -263,9 +263,8 @@ pub fn ui(
         crate::views::clear_pre_038_last_column_width(ui);
         crate::views::clear_pre_038_saved_table_widths(ui, TABLE_ID_SALT);
     }
-    let saved_widths = crate::views::pre_038_saved_table_widths(ui, TABLE_ID_SALT)
-        .filter(|widths| widths.len() == visible_columns.len());
-    let auto_size_last = crate::views::take_pre_038_last_column_auto_size(ui);
+    let visible_ids: Vec<&str> = visible_columns.iter().map(|col| col.id()).collect();
+    let saved_widths = crate::views::pre_038_saved_table_widths(ui, TABLE_ID_SALT, &visible_ids);
     let mut last_auto_width = 0.0_f32;
     let last_column = visible_columns.last().copied();
     let last_column_initial = last_column.map(|col| {
@@ -320,8 +319,7 @@ pub fn ui(
             Column::initial(width)
                 .clip(true)
                 .at_least(40.0)
-                .resizable(!is_last)
-                .auto_size_this_frame(is_last && auto_size_last),
+                .resizable(!is_last),
         );
     }
 
@@ -343,7 +341,7 @@ pub fn ui(
                 // prefers last frame's widget rect, so a column drag would
                 // otherwise leave the line on the previous edge.
                 cell_layout = ui.max_rect();
-                if auto_size_last && last_column == Some(*col) {
+                if last_column == Some(*col) {
                     last_auto_width = last_auto_width.max(content_width(ui, &label));
                 }
                 cell_response = Some(interactive_cell(ui, "sort-click", label, None));
@@ -409,7 +407,7 @@ pub fn ui(
                     // Current cell layout, not Response::rect: egui 0.38
                     // prefers last frame's widget rect on the response.
                     row_layout = row_layout.union(ui.max_rect());
-                    if auto_size_last && last_column == Some(*col) {
+                    if last_column == Some(*col) {
                         last_auto_width = last_auto_width.max(content_width(ui, &text));
                     }
                     cell_response = Some(interactive_cell(ui, "row-click", text, hover.as_deref()));
@@ -492,12 +490,6 @@ pub fn ui(
         // column to Column::initial.
         crate::views::seed_pre_038_last_column_width(ui, col.id(), last_column_width);
     }
-    if auto_size_last && let Some(col) = last_column {
-        // 0.35 sized the column to the content measured on this sizing pass.
-        crate::views::store_pre_038_last_column_width(ui, col.id(), last_auto_width.max(40.0));
-        ui.ctx().request_repaint();
-    }
-
     if let Some(top) = header_top {
         let y = egui::Rangef::new(top, ui.min_rect().bottom());
         // 0.38 grabs the last column at the cell edge. 0.35 grabbed the
@@ -507,6 +499,7 @@ pub fn ui(
             resize_line_xs.last().copied(),
             last_column_width,
             last_column.map(ColumnId::id).unwrap_or(""),
+            last_auto_width,
             y,
         );
         crate::views::paint_pre_038_resize_lines(

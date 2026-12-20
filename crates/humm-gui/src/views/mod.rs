@@ -191,20 +191,28 @@ pub(crate) fn pre_038_last_column_width(ui: &egui::Ui, column_id: &str) -> Optio
 /// `TableState` does not share a `TypeId` with 0.35.0. The 0.35 entry is
 /// still in the file, so read `column_widths` from the entry whose recovered
 /// `Id` matches this table.
-pub(crate) fn pre_038_saved_table_widths(ui: &egui::Ui, table_id_salt: &str) -> Option<Vec<f32>> {
+pub(crate) fn pre_038_saved_table_widths(
+    ui: &egui::Ui,
+    table_id_salt: &str,
+    column_ids: &[&str],
+) -> Option<Vec<f32>> {
     let cache_id = ui
         .scope_id()
         .with("humm-saved-table-widths")
         .with(table_id_salt);
     if let Some(cached) = ui.data(|data| data.get_temp::<SavedTableWidths>(cache_id)) {
-        return cached.0;
+        return cached.widths_for(column_ids);
     }
     let state_id = ui.scope_id().with(egui::IdSalt::new(table_id_salt));
     let widths = std::fs::read_to_string(humm_core::paths::config_dir().join("gui.ron"))
         .ok()
         .and_then(|text| saved_table_widths_from_gui_ron(&text, state_id));
-    ui.data_mut(|data| data.insert_temp(cache_id, SavedTableWidths(widths.clone())));
-    widths
+    let cached = SavedTableWidths {
+        column_ids: column_ids.iter().map(|id| (*id).to_owned()).collect(),
+        widths: widths.clone(),
+    };
+    ui.data_mut(|data| data.insert_temp(cache_id, cached));
+    widths.filter(|widths| widths.len() == column_ids.len())
 }
 
 /// Drops the cached `gui.ron` widths so a column reset stays on the defaults.
@@ -213,7 +221,15 @@ pub(crate) fn clear_pre_038_saved_table_widths(ui: &egui::Ui, table_id_salt: &st
         .scope_id()
         .with("humm-saved-table-widths")
         .with(table_id_salt);
-    ui.data_mut(|data| data.insert_temp(cache_id, SavedTableWidths(None)));
+    ui.data_mut(|data| {
+        data.insert_temp(
+            cache_id,
+            SavedTableWidths {
+                column_ids: Vec::new(),
+                widths: None,
+            },
+        );
+    });
 }
 
 /// Records the last-column width already restored from `gui.ron`.
@@ -258,20 +274,6 @@ pub(crate) fn store_pre_038_last_column_width(ui: &egui::Ui, column_id: &str, wi
     });
 }
 
-/// True when the previous frame double-clicked the last-column resize line.
-pub(crate) fn take_pre_038_last_column_auto_size(ui: &egui::Ui) -> bool {
-    let id = ui.scope_id().with("humm-last-column-auto-size");
-    ui.data_mut(|data| data.remove_temp::<bool>(id))
-        .unwrap_or(false)
-}
-
-/// Asks the next frame to size the last column to its content, matching 0.35.
-pub(crate) fn request_pre_038_last_column_auto_size(ui: &egui::Ui) {
-    let id = ui.scope_id().with("humm-last-column-auto-size");
-    ui.data_mut(|data| data.insert_temp(id, true));
-    ui.ctx().request_repaint();
-}
-
 /// Clears the stored last-column width. Called with the table width reset.
 pub(crate) fn clear_pre_038_last_column_width(ui: &egui::Ui) {
     let id = ui.scope_id().with("humm-last-column-width");
@@ -288,6 +290,7 @@ pub(crate) fn grab_pre_038_last_column(
     line_x: Option<f32>,
     column_width: f32,
     column_id: &str,
+    auto_width: f32,
     y: egui::Rangef,
 ) -> bool {
     let Some(line_x) = line_x else {
@@ -301,8 +304,12 @@ pub(crate) fn grab_pre_038_last_column(
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
     }
     if response.double_clicked() {
-        // 0.35 auto-sized a column when its resize handle was double-clicked.
-        request_pre_038_last_column_auto_size(ui);
+        // 0.35 reads this double-click at the start of the next frame and
+        // lays that frame out at the content width. Store the width measured
+        // on this frame so the next frame's Column::initial is already that
+        // width when it is painted.
+        store_pre_038_last_column_width(ui, column_id, auto_width.max(40.0));
+        ui.ctx().request_repaint();
     }
     if response.dragged()
         && let Some(pointer) = ui.ctx().pointer_latest_pos()
@@ -321,7 +328,28 @@ struct LastColumnWidth {
 }
 
 #[derive(Clone)]
-struct SavedTableWidths(Option<Vec<f32>>);
+struct SavedTableWidths {
+    column_ids: Vec<String>,
+    widths: Option<Vec<f32>>,
+}
+
+impl SavedTableWidths {
+    fn widths_for(&self, column_ids: &[&str]) -> Option<Vec<f32>> {
+        let widths = self.widths.as_ref()?;
+        if self.column_ids.len() != column_ids.len() || widths.len() != column_ids.len() {
+            return None;
+        }
+        if self
+            .column_ids
+            .iter()
+            .zip(column_ids)
+            .any(|(saved, current)| saved != current)
+        {
+            return None;
+        }
+        Some(widths.clone())
+    }
+}
 
 #[derive(serde::Deserialize)]
 struct GuiRonMemory {
@@ -361,9 +389,12 @@ fn saved_table_widths_from_gui_ron(text: &str, state_id: egui::Id) -> Option<Vec
         if state.column_widths.is_empty() {
             continue;
         }
+        // A TableState the running app rewrote is saved at generation 1.
+        // An unread older entry keeps a generation that grows on every load,
+        // so the lower generation is the width this build last stored.
         if best
             .as_ref()
-            .is_none_or(|(generation, _)| entry.generation >= *generation)
+            .is_none_or(|(generation, _)| entry.generation <= *generation)
         {
             best = Some((entry.generation, state.column_widths));
         }
@@ -464,6 +495,23 @@ mod tests {
         assert_eq!(
             super::saved_table_widths_from_gui_ron(&gui_ron, egui::Id::NULL.with("other-table")),
             None
+        );
+    }
+
+    #[test]
+    fn gui_ron_prefers_the_table_state_this_build_rewrote() {
+        let state_id = egui::Id::NULL.with("humm-task-table-probe");
+        let old_type = 3934118549787714914_u64;
+        let new_type = 676323668535541952_u64;
+        let old_raw = state_id.value() ^ old_type;
+        let new_raw = state_id.value() ^ new_type;
+        let memory = format!(
+            "(data:([({old_raw},(type_id:({old_type}),ron:\"(column_widths:[400.0,180.0,222.0])\",generation:4)),({new_raw},(type_id:({new_type}),ron:\"(column_widths:[400.0,180.0,333.0])\",generation:1))]))"
+        );
+        let gui_ron = format!("{{ \"egui\": {memory:?} }}");
+        assert_eq!(
+            super::saved_table_widths_from_gui_ron(&gui_ron, state_id),
+            Some(vec![400.0, 180.0, 333.0])
         );
     }
 }
