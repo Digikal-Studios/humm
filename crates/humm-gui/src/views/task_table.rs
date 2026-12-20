@@ -258,11 +258,6 @@ pub fn ui(
     // hover index when the body starts, and the cell hover fill uses it.
     let hovered_row = crate::views::pre_038_hovered_row(ui, TABLE_ID_SALT);
     let row_height = task_table_row_height(ui.text_style_height(&egui::TextStyle::Body));
-    // 0.38 grabs the last column at the cell's right edge. The 0.35 line is
-    // painted 4 px further right, outside the default 3 px grab radius.
-    // Widen the grab for this table so that handle covers the visible line.
-    let previous_grab = ui.style().interaction.resize_grab_radius_side;
-    ui.style_mut().interaction.resize_grab_radius_side = previous_grab.max(4.0);
     let mut builder = crate::views::pre_038_table(
         TableBuilder::new(ui)
             .id_salt(TABLE_ID_SALT)
@@ -293,6 +288,7 @@ pub fn ui(
     let mut header_union: Option<egui::Response> = None;
     let mut resize_line_xs = Vec::new();
     let mut resize_line_min_xs = Vec::new();
+    let mut last_column_width = 0.0;
     let mut header_top = None;
     let table = builder.header(row_height, |mut header| {
         for col in &visible_columns {
@@ -312,6 +308,7 @@ pub fn ui(
             // 0.35 clamped the dragged width with `at_least(40)` and kept
             // the line on that edge: cell left + 40 + half the 8 px gap.
             resize_line_min_xs.push(cell_layout.left() + 40.0 + 4.0);
+            last_column_width = cell_layout.width();
             header_top = Some(cell_layout.top());
             if let Some(response) = &cell_response
                 && response.clicked()
@@ -442,15 +439,24 @@ pub fn ui(
 
     if let Some(top) = header_top {
         let y = egui::Rangef::new(top, ui.min_rect().bottom());
+        // 0.38 grabs the last column at the cell edge. 0.35 grabbed the
+        // painted line at last.right()+4 within the default 3 px radius.
+        let last_dragged = crate::views::grab_pre_038_last_column(
+            ui,
+            resize_line_xs.last().copied(),
+            last_column_width,
+            y,
+            TABLE_ID_SALT,
+        );
         crate::views::paint_pre_038_resize_lines(
             ui,
             &resize_line_xs,
             &resize_line_min_xs,
             y,
             TABLE_ID_SALT,
+            last_dragged,
         );
     }
-    ui.style_mut().interaction.resize_grab_radius_side = previous_grab;
 }
 
 /// Single-line task-table row. At least the historical 20pt row, and at
