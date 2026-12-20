@@ -100,13 +100,16 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
     let mut should_commit = false;
     let row_count = vm.rows.len();
 
-    let mut builder = TableBuilder::new(ui)
-        .id_salt(TABLE_ID_SALT)
-        .striped(true)
-        .sense(Sense::click())
-        .resizable(false)
-        .max_scroll_height(table_height)
-        .cell_layout(egui::Layout::left_to_right(egui::Align::TOP));
+    crate::views::restore_pre_038_table_look(ui.ctx());
+    let mut builder = crate::views::pre_038_table(
+        TableBuilder::new(ui)
+            .id_salt(TABLE_ID_SALT)
+            .striped(true)
+            .sense(Sense::click())
+            .resizable(false)
+            .max_scroll_height(table_height)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::TOP)),
+    );
     for col in &columns {
         builder = builder.column(column_spec(*col));
     }

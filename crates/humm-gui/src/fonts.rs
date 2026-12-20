@@ -86,9 +86,16 @@ pub fn definitions() -> FontDefinitions {
     fonts
 }
 
-/// Installs [`definitions`] on `ctx`. Called exactly once, from
-/// `HummApp::new`.
+/// Installs [`definitions`] on `ctx`.
+///
+/// Safe to call more than once: a context that already has the Noto SC
+/// fallback is left alone, so per-frame view entry points do not rebuild
+/// the 8 MB face.
 pub fn install(ctx: &egui::Context) {
+    let already = ctx.fonts(|fonts| fonts.definitions().font_data.contains_key(NOTO_SC_KEY));
+    if already {
+        return;
+    }
     ctx.set_fonts(definitions());
 }
 

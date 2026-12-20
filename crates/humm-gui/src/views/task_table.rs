@@ -253,13 +253,16 @@ pub fn ui(
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
 
+    crate::views::restore_pre_038_table_look(ui.ctx());
     let row_height = task_table_row_height(ui.text_style_height(&egui::TextStyle::Body));
-    let mut builder = TableBuilder::new(ui)
-        .id_salt(TABLE_ID_SALT)
-        .striped(true)
-        .sense(Sense::click())
-        .resizable(true)
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+    let mut builder = crate::views::pre_038_table(
+        TableBuilder::new(ui)
+            .id_salt(TABLE_ID_SALT)
+            .striped(true)
+            .sense(Sense::click())
+            .resizable(true)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
     if layout.take_pending_width_reset() {
         // Clears egui_extras's persisted TableState for TABLE_ID_SALT so
         // the next `TableState::load` recomputes fresh default widths from

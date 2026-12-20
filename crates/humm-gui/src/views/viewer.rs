@@ -695,7 +695,7 @@ fn show_player_row(ui: &mut egui::Ui, vm: &mut ViewerVm) {
                 let icon = if playing { "\u{23f8}" } else { "\u{25b6}" };
                 if ui
                     .button(icon)
-                    .on_hover_text(tr("viewer-scroll-to-current"))
+                    .on_hover_text(tr("shortcut-desc-play-pause-audio"))
                     .clicked()
                 {
                     toggle = true;
@@ -707,7 +707,7 @@ fn show_player_row(ui: &mut egui::Ui, vm: &mut ViewerVm) {
                             .show_value(false)
                             .trailing_fill(true),
                     )
-                    .accessible_name(tr("viewer-scroll-to-current"));
+                    .accessible_name(time_label(position, duration));
                 if response.dragged() {
                     // Live drag: seek audio only (see below).
                     seek_to = Some(Millis(value));

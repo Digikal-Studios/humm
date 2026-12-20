@@ -7,6 +7,23 @@
 
 use std::sync::OnceLock;
 
+/// Ring provider with the key-exchange order rustls 0.23.47 used.
+///
+/// `ring::default_provider` is deprecated in 0.23.48 because ring has no
+/// post-quantum groups. It is still the public constructor for the ring
+/// provider. 0.23.48 also moved P-384 ahead of X25519; restore the previous
+/// order so HTTPS handshakes keep the same preference.
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    let mut provider = rustls::crypto::ring::default_provider();
+    provider.kx_groups = vec![
+        rustls::crypto::ring::kx_group::X25519,
+        rustls::crypto::ring::kx_group::SECP256R1,
+        rustls::crypto::ring::kx_group::SECP384R1,
+    ];
+    provider
+}
+
 /// Installs the ring crypto provider once for this process.
 ///
 /// reqwest `rustls-no-provider` panics at client construction if no provider
@@ -14,7 +31,7 @@ use std::sync::OnceLock;
 pub fn install_tls() {
     static ONCE: OnceLock<()> = OnceLock::new();
     ONCE.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = ring_provider().install_default();
     });
 }
 
@@ -32,11 +49,17 @@ pub fn blocking_client_builder() -> reqwest::blocking::ClientBuilder {
 }
 
 /// A blocking client with ring TLS and Mozilla roots only.
+///
+/// Retries the same Mozilla-roots builder. Never falls back to
+/// [`reqwest::blocking::Client::new`], which in reqwest 0.13 uses the
+/// platform certificate verifier.
 pub fn blocking_client() -> reqwest::blocking::Client {
-    blocking_client_builder().build().unwrap_or_else(|_| {
-        blocking_client_builder().build().unwrap_or_else(|_| {
-            install_tls();
-            reqwest::blocking::Client::new()
-        })
-    })
+    loop {
+        match blocking_client_builder().build() {
+            Ok(client) => return client,
+            Err(e) => {
+                log::error!("failed to build an HTTP client with Mozilla roots ({e}); retrying");
+            }
+        }
+    }
 }

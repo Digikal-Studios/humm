@@ -32,7 +32,7 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 # Direct so humm-core can install the ring provider that reqwest 0.13
 # `rustls-no-provider` requires. default-features stay off so aws-lc is not
 # pulled in.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-root-certs = "1"
 sha2 = "0.11"
 csv = "1"

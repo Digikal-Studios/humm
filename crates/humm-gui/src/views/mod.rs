@@ -42,6 +42,50 @@ fn latch_root_harvested_intent(flag: &mut bool, ctx: &egui::Context) {
     wake_root_for_harvest(ctx);
 }
 
+/// Restores the egui 0.35 table look after the 0.38 `TableStyle` change.
+///
+/// 0.35 laid cell text in the full cell. Columns were separated by
+/// `item_spacing.x` (8) and rows by `item_spacing.y` (3). There was no cell
+/// padding, and `Column::initial` / `Column::exact` widths were those full
+/// cell widths.
+///
+/// 0.38 treats column widths and row heights as inner sizes and adds
+/// `cell_margin` around them. A non-zero margin insets the text and makes
+/// each column wider than the same width did on 0.35. This clears the
+/// margin, keeps the 0.35 `item_spacing`, and uses invisible strokes whose
+/// widths recreate the old 8×3 gaps. `Stroke::is_empty` is true for a fully
+/// transparent color, and row layout skips empty strokes, so the row and
+/// header gaps use alpha 1 rather than `TRANSPARENT`.
+pub(crate) fn restore_pre_038_table_look(ctx: &egui::Context) {
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = egui::vec2(8.0, 3.0);
+        let table = &mut style.visuals.table;
+        table.outer_stroke = egui::Stroke::NONE;
+        table.corner_radius = egui::CornerRadius::ZERO;
+        // Alpha 1 is not `Color32::TRANSPARENT`, so the stroke is not empty
+        // and still occupies the old row gap. The line itself is invisible.
+        let row_gap = egui::Stroke::new(3.0, egui::Color32::from_black_alpha(1));
+        table.header_stroke = row_gap;
+        table.row_stroke = row_gap;
+        // Column gaps use stroke width even when the stroke is empty, so a
+        // transparent 8 px stroke restores the old column spacing with no line.
+        let column_gap = egui::Stroke::new(8.0, egui::Color32::TRANSPARENT);
+        table.column_stroke = column_gap;
+        table.resize_stroke = Some(column_gap);
+        table.cell_margin = egui::Margin::ZERO;
+    });
+}
+
+/// Table builder flags that keep 0.35 cell geometry: no padding, and edge
+/// cells flush with the content around the table.
+pub(crate) fn pre_038_table(
+    builder: egui_extras::TableBuilder<'_>,
+) -> egui_extras::TableBuilder<'_> {
+    builder
+        .cell_margin(egui::Margin::ZERO)
+        .edge_margin(egui::Vec2b::FALSE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::latch_root_harvested_intent;
