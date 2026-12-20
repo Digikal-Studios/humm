@@ -173,17 +173,35 @@ pub(crate) fn paint_pre_038_resize_lines(
     }
 }
 
+/// Width of the current last task-table column, if a drag has set one.
+///
+/// The last column is not handed to egui_extras as resizable, so its 0.38
+/// handle at the cell edge is not registered. The width lives here and is
+/// fed back as `Column::initial` on the next frame.
+pub(crate) fn pre_038_last_column_width(ui: &egui::Ui, column_id: &str) -> Option<f32> {
+    let id = ui.scope_id().with("humm-last-column-width");
+    ui.data_mut(|data| data.get_persisted::<LastColumnWidth>(id))
+        .filter(|stored| stored.column_id == column_id)
+        .map(|stored| stored.width)
+}
+
+/// Clears the stored last-column width. Called with the table width reset.
+pub(crate) fn clear_pre_038_last_column_width(ui: &egui::Ui) {
+    let id = ui.scope_id().with("humm-last-column-width");
+    ui.data_mut(|data| data.remove::<LastColumnWidth>(id));
+}
+
 /// Grabs the last task-table column on the painted 0.35 line.
 ///
 /// egui_extras 0.38 puts that handle on the last cell's right edge. 0.35
 /// grabbed `last.right() + 4` within the default 3 px radius. This overlay
-/// uses that zone and writes the clamped width back to the table state.
+/// uses that zone and stores the clamped width for the next frame.
 pub(crate) fn grab_pre_038_last_column(
     ui: &mut egui::Ui,
     line_x: Option<f32>,
     column_width: f32,
+    column_id: &str,
     y: egui::Rangef,
-    table_id_salt: &str,
 ) -> bool {
     let Some(line_x) = line_x else {
         return false;
@@ -198,27 +216,26 @@ pub(crate) fn grab_pre_038_last_column(
     if response.dragged()
         && let Some(pointer) = ui.ctx().pointer_latest_pos()
     {
-        let new_width = (column_width + pointer.x - line_x).max(40.0);
-        let state_id = ui.scope_id().with(egui::IdSalt::new(table_id_salt));
-        if let Some(mut state) =
-            ui.data_mut(|data| data.get_persisted::<TableColumnWidths>(state_id))
-            && let Some(width) = state.column_widths.last_mut()
-        {
-            *width = new_width;
-            ui.data_mut(|data| data.insert_persisted(state_id, state));
-        }
+        let width = (column_width + pointer.x - line_x).max(40.0);
+        let store_id = ui.scope_id().with("humm-last-column-width");
+        ui.data_mut(|data| {
+            data.insert_persisted(
+                store_id,
+                LastColumnWidth {
+                    column_id: column_id.to_owned(),
+                    width,
+                },
+            );
+        });
         ui.ctx().request_repaint();
     }
     response.dragged()
 }
 
-/// The persisted width list egui_extras 0.38 stores for a table.
-///
-/// `max_used_widths` is skipped by that crate, so this matches the stored
-/// value and can update the last column after an overlay drag.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-struct TableColumnWidths {
-    column_widths: Vec<f32>,
+struct LastColumnWidth {
+    column_id: String,
+    width: f32,
 }
 
 /// The body row egui_extras will hover-fill this frame.

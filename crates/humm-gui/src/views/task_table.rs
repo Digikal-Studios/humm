@@ -258,6 +258,14 @@ pub fn ui(
     // hover index when the body starts, and the cell hover fill uses it.
     let hovered_row = crate::views::pre_038_hovered_row(ui, TABLE_ID_SALT);
     let row_height = task_table_row_height(ui.text_style_height(&egui::TextStyle::Body));
+    let pending_width_reset = layout.take_pending_width_reset();
+    if pending_width_reset {
+        crate::views::clear_pre_038_last_column_width(ui);
+    }
+    let last_column = visible_columns.last().copied();
+    let last_column_initial = last_column.map(|col| {
+        crate::views::pre_038_last_column_width(ui, col.id()).unwrap_or(col.default_width())
+    });
     let mut builder = crate::views::pre_038_table(
         TableBuilder::new(ui)
             .id_salt(TABLE_ID_SALT)
@@ -266,7 +274,7 @@ pub fn ui(
             .resizable(true)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    if layout.take_pending_width_reset() {
+    if pending_width_reset {
         // Clears egui_extras's persisted TableState for TABLE_ID_SALT so
         // the next `TableState::load` recomputes fresh default widths from
         // this frame's `Column::initial` values, instead of reusing
@@ -275,10 +283,20 @@ pub fn ui(
         builder.reset();
     }
     for col in &visible_columns {
+        let is_last = last_column == Some(*col);
+        let width = if is_last {
+            last_column_initial.unwrap_or(col.default_width())
+        } else {
+            col.default_width()
+        };
+        // The last column is not resizable in egui_extras, so 0.38 does not
+        // register its handle on the cell edge. The overlay grabs the 0.35
+        // line and the stored width is fed back here.
         builder = builder.column(
-            Column::initial(col.default_width())
+            Column::initial(width)
                 .clip(true)
-                .at_least(40.0),
+                .at_least(40.0)
+                .resizable(!is_last),
         );
     }
 
@@ -445,8 +463,8 @@ pub fn ui(
             ui,
             resize_line_xs.last().copied(),
             last_column_width,
+            last_column.map(ColumnId::id).unwrap_or(""),
             y,
-            TABLE_ID_SALT,
         );
         crate::views::paint_pre_038_resize_lines(
             ui,
