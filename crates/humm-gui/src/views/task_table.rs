@@ -287,6 +287,7 @@ pub fn ui(
 
     let mut header_union: Option<egui::Response> = None;
     let mut resize_line_xs = Vec::new();
+    let mut resize_line_min_xs = Vec::new();
     let mut header_top = None;
     let table = builder.header(row_height, |mut header| {
         for col in &visible_columns {
@@ -303,6 +304,9 @@ pub fn ui(
             // 0.35 drew the resize line in the middle of the 8 px gap after
             // each resizable column, including the last.
             resize_line_xs.push(cell_layout.right() + 4.0);
+            // 0.35 clamped the dragged width with `at_least(40)` and kept
+            // the line on that edge: cell left + 40 + half the 8 px gap.
+            resize_line_min_xs.push(cell_layout.left() + 40.0 + 4.0);
             header_top = Some(cell_layout.top());
             if let Some(response) = &cell_response
                 && response.clicked()
@@ -433,7 +437,13 @@ pub fn ui(
 
     if let Some(top) = header_top {
         let y = egui::Rangef::new(top, ui.min_rect().bottom());
-        crate::views::paint_pre_038_resize_lines(ui, &resize_line_xs, y, TABLE_ID_SALT);
+        crate::views::paint_pre_038_resize_lines(
+            ui,
+            &resize_line_xs,
+            &resize_line_min_xs,
+            y,
+            TABLE_ID_SALT,
+        );
     }
 }
 

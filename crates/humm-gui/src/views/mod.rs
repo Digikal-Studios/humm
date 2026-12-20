@@ -130,10 +130,12 @@ pub(crate) fn paint_pre_038_row_gap_fills_on(
 /// 0.35 moved the line to the pointer in the same frame as the drag and kept
 /// the active stroke for the whole drag. 0.38 stores the new width at the end
 /// of the frame, so the laid-out header edge lags. Follow the pointer while
-/// that column's resize handle is dragged.
+/// that column's resize handle is dragged, then stop at `min_xs` so a drag
+/// past the column minimum stays on the clamped edge.
 pub(crate) fn paint_pre_038_resize_lines(
     ui: &egui::Ui,
     xs: &[f32],
+    min_xs: &[f32],
     y: egui::Rangef,
     table_id_salt: &str,
 ) {
@@ -151,6 +153,9 @@ pub(crate) fn paint_pre_038_resize_lines(
         let mut x = laid_out_x;
         if dragged && let Some(pointer) = ui.ctx().pointer_latest_pos() {
             x = pointer.x;
+            if let Some(&min_x) = min_xs.get(i) {
+                x = x.max(min_x);
+            }
         }
         let hovered =
             pointer.is_some_and(|pos| (pos.x - laid_out_x).abs() <= grab && y.contains(pos.y));
