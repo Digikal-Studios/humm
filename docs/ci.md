@@ -141,4 +141,4 @@ inject GNU `-fPIC` into cmake-rs). After `msvc-dev-cmd`, the workflow sets
 
 Packaging argv is built as one bash array so macOS bash 3.2 + `set -u`
 does not trip on empty optional flags. The shipped Rust toolchain is pinned
-to `1.99.1`. See the README Download section for the public story.
+to `1.100.1`. See the README Download section for the public story.

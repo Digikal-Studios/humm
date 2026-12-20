@@ -169,7 +169,11 @@ fn sha256_of(path: &std::path::Path) -> String {
     let bytes = std::fs::read(path).expect("read file for hashing");
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
-    format!("{:x}", hasher.finalize())
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn mtime(path: &std::path::Path) -> SystemTime {

@@ -344,10 +344,17 @@ mod tests {
     fn zip_entry_names_and_order() {
         let bytes = write_to_vec(&multi_gap_fixture(), false, Millis(2000));
         let archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("open zip");
-        let names: Vec<&str> = archive.file_names().collect();
+        let names: Vec<String> = archive
+            .file_names()
+            .map(|name| name.expect("zip entry name").into_owned())
+            .collect();
         assert_eq!(
             names,
-            vec!["[Content_Types].xml", "_rels/.rels", "word/document.xml"]
+            vec![
+                "[Content_Types].xml".to_string(),
+                "_rels/.rels".to_string(),
+                "word/document.xml".to_string()
+            ]
         );
     }
 

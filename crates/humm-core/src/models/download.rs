@@ -1022,7 +1022,17 @@ fn sha256_file(path: &Path) -> Result<String, ModelError> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hex_digest(&hasher.finalize()))
+}
+
+/// Lowercase hex of a SHA-256 digest. sha2 0.11's `finalize` output no longer
+/// implements `LowerHex`, so the digest bytes are formatted directly.
+fn hex_digest(digest: &[u8]) -> String {
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    hex
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -1549,7 +1559,7 @@ mod tests {
         let mut buf = Cursor::new(Vec::new());
         {
             let mut writer = zip::ZipWriter::new(&mut buf);
-            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            let options: zip::write::FileOptions<'_, '_, ()> = zip::write::FileOptions::default();
 
             writer.start_file("__MACOSX/junk", options).unwrap();
             writer.write_all(b"macos metadata junk").unwrap();
@@ -1590,7 +1600,7 @@ mod tests {
         let mut buf = Cursor::new(Vec::new());
         {
             let mut writer = zip::ZipWriter::new(&mut buf);
-            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            let options: zip::write::FileOptions<'_, '_, ()> = zip::write::FileOptions::default();
             writer
                 .add_symlink("encoder", "../outside", options)
                 .expect("symlink entry");
@@ -1636,7 +1646,7 @@ mod tests {
         let mut buf = Cursor::new(Vec::new());
         {
             let mut writer = zip::ZipWriter::new(&mut buf);
-            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            let options: zip::write::FileOptions<'_, '_, ()> = zip::write::FileOptions::default();
             writer
                 .add_symlink("a/b/missing", "..", options)
                 .expect("missing symlink");
@@ -1682,7 +1692,7 @@ mod tests {
         let mut buf = Cursor::new(Vec::new());
         {
             let mut writer = zip::ZipWriter::new(&mut buf);
-            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            let options: zip::write::FileOptions<'_, '_, ()> = zip::write::FileOptions::default();
             writer
                 .add_symlink("a/b/link", "missing/../../outside", options)
                 .expect("link before missing");
@@ -1812,7 +1822,7 @@ mod tests {
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
         hasher.update(bytes);
-        format!("{:x}", hasher.finalize())
+        hex_digest(&hasher.finalize())
     }
 
     /// The request-target path (no scheme/host) of a `_with_base`-built URL,
