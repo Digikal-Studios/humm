@@ -82,8 +82,9 @@ pub(crate) fn restore_pre_038_table_look(ctx: &egui::Context) {
 /// neighboring fills met across the 3×8 gaps. 0.38 table spacing is zero, so
 /// the cell fill stops at the outer rect and the row gaps stay unfilled.
 /// Paint only the gap bands, after the cell contents, so the text stays
-/// uncovered. The painter comes from a cell so the bands stay clipped to
-/// the table body.
+/// uncovered. Use the table body painter, not a cell painter: a clipped
+/// 0.38 cell shrinks its clip rect to the cell outer rect, which cuts off
+/// the 1.5 px bands.
 pub(crate) fn paint_pre_038_row_gap_fills_on(
     painter: &egui::Painter,
     visuals: &egui::Visuals,

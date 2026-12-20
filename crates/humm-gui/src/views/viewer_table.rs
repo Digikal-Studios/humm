@@ -125,12 +125,14 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
                 });
             }
         })
-        .body(|body| {
+        .body(|mut body| {
+            // Body clip, not a cell clip: `Column::exact` clips, and a
+            // clipped 0.38 cell would hide the 1.5 px gap bands.
+            let body_painter = body.ui_mut().painter().clone();
+            let body_visuals = body.ui_mut().visuals().clone();
             body.rows(row_height, row_count, |mut row| {
                 let idx = row.index();
                 row.set_selected(vm.selected == Some(idx));
-                let mut body_painter = None;
-                let mut body_visuals = None;
                 for &col in &columns {
                     let editing_here = editing
                         .as_ref()
@@ -144,10 +146,6 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
                     };
                     let mut response = None;
                     row.col(|ui| {
-                        if body_painter.is_none() {
-                            body_painter = Some(ui.painter().clone());
-                            body_visuals = Some(ui.visuals().clone());
-                        }
                         if editing_here {
                             if render_editor(ui, editing.as_mut().expect("editing cell")) {
                                 should_commit = true;
@@ -166,16 +164,14 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
                     }
                 }
                 let row_response = row.response();
-                if let (Some(painter), Some(visuals)) = (&body_painter, &body_visuals) {
-                    crate::views::paint_pre_038_row_gap_fills_on(
-                        painter,
-                        visuals,
-                        row_response.rect,
-                        idx.is_multiple_of(2),
-                        row_response.hovered(),
-                        vm.selected == Some(idx),
-                    );
-                }
+                crate::views::paint_pre_038_row_gap_fills_on(
+                    &body_painter,
+                    &body_visuals,
+                    row_response.rect,
+                    idx.is_multiple_of(2),
+                    row_response.hovered(),
+                    vm.selected == Some(idx),
+                );
             });
         });
 

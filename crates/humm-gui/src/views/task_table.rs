@@ -325,8 +325,12 @@ pub fn ui(
         }
     });
 
-    table.body(|body| {
+    table.body(|mut body| {
         let total_rows = vm.sorted_rows().len();
+        // Body clip, not a cell clip: clipped columns shrink the cell clip
+        // to the outer rect and would hide the 1.5 px gap bands.
+        let body_painter = body.ui_mut().painter().clone();
+        let body_visuals = body.ui_mut().visuals().clone();
         body.rows(row_height, total_rows, |mut row| {
             let idx = row.index();
             let row_id = vm.sorted_rows()[idx].id;
@@ -336,17 +340,11 @@ pub fn ui(
 
             let mut row_union: Option<egui::Response> = None;
             let mut notes_cell_response: Option<egui::Response> = None;
-            let mut body_painter = None;
-            let mut body_visuals = None;
             for col in &visible_columns {
                 let text = cell_text(vm.sorted_rows(), idx, *col, now);
                 let hover = (*col == ColumnId::Status).then(|| text.clone());
                 let mut cell_response = None;
                 row.col(|ui| {
-                    if body_painter.is_none() {
-                        body_painter = Some(ui.painter().clone());
-                        body_visuals = Some(ui.visuals().clone());
-                    }
                     cell_response = Some(interactive_cell(ui, "row-click", text, hover.as_deref()));
                 });
                 if *col == ColumnId::Notes {
@@ -368,16 +366,14 @@ pub fn ui(
             }
 
             let row_response = row.response();
-            if let (Some(painter), Some(visuals)) = (&body_painter, &body_visuals) {
-                crate::views::paint_pre_038_row_gap_fills_on(
-                    painter,
-                    visuals,
-                    row_response.rect,
-                    idx.is_multiple_of(2),
-                    row_response.hovered(),
-                    selected,
-                );
-            }
+            crate::views::paint_pre_038_row_gap_fills_on(
+                &body_painter,
+                &body_visuals,
+                row_response.rect,
+                idx.is_multiple_of(2),
+                row_response.hovered(),
+                selected,
+            );
 
             let Some(response) = row_union else {
                 return;
