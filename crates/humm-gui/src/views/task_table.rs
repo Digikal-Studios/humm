@@ -292,13 +292,18 @@ pub fn ui(
         for col in &visible_columns {
             let label = header_label(*col, sort);
             let mut cell_response = None;
-            let (_, cell) = header.col(|ui| {
+            let mut cell_layout = egui::Rect::NOTHING;
+            header.col(|ui| {
+                // Current header layout, not Response::rect: egui 0.38
+                // prefers last frame's widget rect, so a column drag would
+                // otherwise leave the line on the previous edge.
+                cell_layout = ui.max_rect();
                 cell_response = Some(interactive_cell(ui, "sort-click", label, None));
             });
             // 0.35 drew the resize line in the middle of the 8 px gap after
             // each resizable column, including the last.
-            resize_line_xs.push(cell.rect.right() + 4.0);
-            header_top = Some(cell.rect.top());
+            resize_line_xs.push(cell_layout.right() + 4.0);
+            header_top = Some(cell_layout.top());
             if let Some(response) = &cell_response
                 && response.clicked()
             {
