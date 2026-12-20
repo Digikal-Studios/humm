@@ -261,11 +261,30 @@ pub fn ui(
     let pending_width_reset = layout.take_pending_width_reset();
     if pending_width_reset {
         crate::views::clear_pre_038_last_column_width(ui);
+        crate::views::clear_pre_038_saved_table_widths(ui, TABLE_ID_SALT);
     }
+    let saved_widths = crate::views::pre_038_saved_table_widths(ui, TABLE_ID_SALT)
+        .filter(|widths| widths.len() == visible_columns.len());
     let last_column = visible_columns.last().copied();
     let last_column_initial = last_column.map(|col| {
-        crate::views::pre_038_last_column_width(ui, col.id()).unwrap_or(col.default_width())
+        crate::views::pre_038_last_column_width(ui, col.id())
+            .or_else(|| {
+                saved_widths
+                    .as_ref()
+                    .and_then(|widths| widths.last().copied())
+            })
+            .unwrap_or(col.default_width())
     });
+    if let (Some(col), Some(width)) = (
+        last_column,
+        saved_widths
+            .as_ref()
+            .and_then(|widths| widths.last().copied()),
+    ) {
+        // Keep the width main stored in gui.ron, including the 0.35 TableState
+        // entry that 0.38.1 does not look up.
+        crate::views::seed_pre_038_last_column_width(ui, col.id(), width);
+    }
     let mut builder = crate::views::pre_038_table(
         TableBuilder::new(ui)
             .id_salt(TABLE_ID_SALT)
@@ -282,12 +301,15 @@ pub fn ui(
         // was clicked.
         builder.reset();
     }
-    for col in &visible_columns {
+    for (index, col) in visible_columns.iter().enumerate() {
         let is_last = last_column == Some(*col);
         let width = if is_last {
             last_column_initial.unwrap_or(col.default_width())
         } else {
-            col.default_width()
+            saved_widths
+                .as_ref()
+                .and_then(|widths| widths.get(index).copied())
+                .unwrap_or(col.default_width())
         };
         // The last column is not resizable in egui_extras, so 0.38 does not
         // register its handle on the cell edge. The overlay grabs the 0.35

@@ -185,6 +185,37 @@ pub(crate) fn pre_038_last_column_width(ui: &egui::Ui, column_id: &str) -> Optio
         .map(|stored| stored.width)
 }
 
+/// Column widths `main` stored in `gui.ron` for this table.
+///
+/// egui keys persisted values by `TypeId`, and egui_extras 0.38.1's private
+/// `TableState` does not share a `TypeId` with 0.35.0. The 0.35 entry is
+/// still in the file, so read `column_widths` from the entry whose recovered
+/// `Id` matches this table.
+pub(crate) fn pre_038_saved_table_widths(ui: &egui::Ui, table_id_salt: &str) -> Option<Vec<f32>> {
+    let cache_id = ui
+        .scope_id()
+        .with("humm-saved-table-widths")
+        .with(table_id_salt);
+    if let Some(cached) = ui.data(|data| data.get_temp::<SavedTableWidths>(cache_id)) {
+        return cached.0;
+    }
+    let state_id = ui.scope_id().with(egui::IdSalt::new(table_id_salt));
+    let widths = std::fs::read_to_string(humm_core::paths::config_dir().join("gui.ron"))
+        .ok()
+        .and_then(|text| saved_table_widths_from_gui_ron(&text, state_id));
+    ui.data_mut(|data| data.insert_temp(cache_id, SavedTableWidths(widths.clone())));
+    widths
+}
+
+/// Drops the cached `gui.ron` widths so a column reset stays on the defaults.
+pub(crate) fn clear_pre_038_saved_table_widths(ui: &egui::Ui, table_id_salt: &str) {
+    let cache_id = ui
+        .scope_id()
+        .with("humm-saved-table-widths")
+        .with(table_id_salt);
+    ui.data_mut(|data| data.insert_temp(cache_id, SavedTableWidths(None)));
+}
+
 /// Records the last-column width already restored from `gui.ron`.
 ///
 /// On the first frame after launch, egui_extras still shows the persisted
@@ -194,7 +225,14 @@ pub(crate) fn seed_pre_038_last_column_width(ui: &egui::Ui, column_id: &str, wid
     if width <= 0.0 || pre_038_last_column_width(ui, column_id).is_some() {
         return;
     }
+    // A width stored for another column stays until that column is last again.
     let id = ui.scope_id().with("humm-last-column-width");
+    if ui
+        .data_mut(|data| data.get_persisted::<LastColumnWidth>(id))
+        .is_some()
+    {
+        return;
+    }
     ui.data_mut(|data| {
         data.insert_persisted(
             id,
@@ -257,6 +295,57 @@ pub(crate) fn grab_pre_038_last_column(
 struct LastColumnWidth {
     column_id: String,
     width: f32,
+}
+
+#[derive(Clone)]
+struct SavedTableWidths(Option<Vec<f32>>);
+
+#[derive(serde::Deserialize)]
+struct GuiRonMemory {
+    data: PersistedEntries,
+}
+
+#[derive(serde::Deserialize)]
+struct PersistedEntries(Vec<(u64, PersistedEntry)>);
+
+#[derive(serde::Deserialize)]
+struct PersistedEntry {
+    type_id: PersistedTypeId,
+    ron: String,
+    #[serde(default)]
+    generation: usize,
+}
+
+#[derive(serde::Deserialize)]
+struct PersistedTypeId(u64);
+
+#[derive(serde::Deserialize)]
+struct SavedTableState {
+    column_widths: Vec<f32>,
+}
+
+fn saved_table_widths_from_gui_ron(text: &str, state_id: egui::Id) -> Option<Vec<f32>> {
+    let stored: std::collections::HashMap<String, String> = ron::from_str(text).ok()?;
+    let memory: GuiRonMemory = ron::from_str(stored.get("egui")?).ok()?;
+    let mut best: Option<(usize, Vec<f32>)> = None;
+    for (raw, entry) in memory.data.0 {
+        if raw ^ entry.type_id.0 != state_id.value() {
+            continue;
+        }
+        let Ok(state) = ron::from_str::<SavedTableState>(&entry.ron) else {
+            continue;
+        };
+        if state.column_widths.is_empty() {
+            continue;
+        }
+        if best
+            .as_ref()
+            .is_none_or(|(generation, _)| entry.generation >= *generation)
+        {
+            best = Some((entry.generation, state.column_widths));
+        }
+    }
+    best.map(|(_, widths)| widths)
 }
 
 /// The body row egui_extras will hover-fill this frame.
@@ -333,6 +422,25 @@ mod tests {
             "latching the intent must also request a repaint of the ROOT \
              viewport, so app.rs's harvest (which runs only in the root's \
              own update pass) actually gets to run"
+        );
+    }
+
+    #[test]
+    fn gui_ron_table_state_widths_survive_a_typeid_change() {
+        let state_id = egui::Id::NULL.with("humm-task-table-probe");
+        let type_id = 3934118549787714914_u64;
+        let raw = state_id.value() ^ type_id;
+        let memory = format!(
+            "(data:([({raw},(type_id:({type_id}),ron:\"(column_widths:[400.0,180.0,222.0])\",generation:1))]))"
+        );
+        let gui_ron = format!("{{ \"egui\": {memory:?} }}");
+        assert_eq!(
+            super::saved_table_widths_from_gui_ron(&gui_ron, state_id),
+            Some(vec![400.0, 180.0, 222.0])
+        );
+        assert_eq!(
+            super::saved_table_widths_from_gui_ron(&gui_ron, egui::Id::NULL.with("other-table")),
+            None
         );
     }
 }
