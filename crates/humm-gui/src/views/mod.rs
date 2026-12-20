@@ -52,28 +52,95 @@ fn latch_root_harvested_intent(flag: &mut bool, ctx: &egui::Context) {
 /// 0.38 treats column widths and row heights as inner sizes and adds
 /// `cell_margin` around them. A non-zero margin insets the text and makes
 /// each column wider than the same width did on 0.35. This clears the
-/// margin, keeps the 0.35 `item_spacing`, and uses invisible strokes whose
-/// widths recreate the old 8×3 gaps. `Stroke::is_empty` is true for a fully
-/// transparent color, and row layout skips empty strokes, so the row and
-/// header gaps use alpha 1 rather than `TRANSPARENT`.
+/// margin, keeps the 0.35 `item_spacing`, and uses transparent strokes whose
+/// widths recreate the old 8×3 gaps. The strokes stay transparent so 0.38
+/// does not paint row or header lines that 0.35 never drew. Gap width is
+/// still reserved when the stroke is empty.
 pub(crate) fn restore_pre_038_table_look(ctx: &egui::Context) {
     ctx.all_styles_mut(|style| {
         style.spacing.item_spacing = egui::vec2(8.0, 3.0);
         let table = &mut style.visuals.table;
         table.outer_stroke = egui::Stroke::NONE;
         table.corner_radius = egui::CornerRadius::ZERO;
-        // Alpha 1 is not `Color32::TRANSPARENT`, so the stroke is not empty
-        // and still occupies the old row gap. The line itself is invisible.
-        let row_gap = egui::Stroke::new(3.0, egui::Color32::from_black_alpha(1));
+        let row_gap = egui::Stroke::new(3.0, egui::Color32::TRANSPARENT);
         table.header_stroke = row_gap;
         table.row_stroke = row_gap;
         // Column gaps use stroke width even when the stroke is empty, so a
-        // transparent 8 px stroke restores the old column spacing with no line.
+        // transparent 8 px stroke restores the old column spacing. The idle
+        // 1 px resize lines are painted separately: a visible resize stroke
+        // would be as wide as the gap.
         let column_gap = egui::Stroke::new(8.0, egui::Color32::TRANSPARENT);
         table.column_stroke = column_gap;
         table.resize_stroke = Some(column_gap);
         table.cell_margin = egui::Margin::ZERO;
     });
+}
+
+/// Extends stripe, hover, and selection fills into the 0.35 row gaps.
+///
+/// 0.35 painted those fills on `max_rect.expand2(0.5 * item_spacing)`, so
+/// neighboring fills met across the 3×8 gaps. 0.38 table spacing is zero, so
+/// the cell fill stops at the outer rect and the row gaps stay unfilled.
+/// Paint only the gap bands, after the cell contents, so the text stays
+/// uncovered. The painter comes from a cell so the bands stay clipped to
+/// the table body.
+pub(crate) fn paint_pre_038_row_gap_fills_on(
+    painter: &egui::Painter,
+    visuals: &egui::Visuals,
+    row_rect: egui::Rect,
+    striped: bool,
+    hovered: bool,
+    selected: bool,
+) {
+    let fill = if selected {
+        Some(visuals.table_selected_row_fill())
+    } else if hovered {
+        Some(visuals.table_hovered_row_fill())
+    } else if striped {
+        Some(visuals.table_stripe_fill())
+    } else {
+        None
+    };
+    let Some(fill) = fill else {
+        return;
+    };
+    // Half of the 0.35 item spacing: 4 px sideways, 1.5 px vertically.
+    let expanded = row_rect.expand2(egui::vec2(4.0, 1.5));
+    let top = egui::Rect::from_min_max(
+        egui::pos2(expanded.left(), expanded.top()),
+        egui::pos2(expanded.right(), row_rect.top()),
+    );
+    let bottom = egui::Rect::from_min_max(
+        egui::pos2(expanded.left(), row_rect.bottom()),
+        egui::pos2(expanded.right(), expanded.bottom()),
+    );
+    painter.rect_filled(top, egui::CornerRadius::ZERO, fill);
+    painter.rect_filled(bottom, egui::CornerRadius::ZERO, fill);
+}
+
+/// Paints the idle 1 px column lines egui_extras 0.35 drew on a resizable table.
+///
+/// 0.38 ties the resize-line width to the column gap, and it skips a fully
+/// transparent stroke. The gap stays 8 px; these lines sit in the middle of
+/// each gap, including after the last column, matching 0.35.
+pub(crate) fn paint_pre_038_resize_lines(ui: &egui::Ui, xs: &[f32], y: egui::Rangef) {
+    let visuals = ui.visuals();
+    let grab = ui.style().interaction.resize_grab_radius_side;
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let dragging_something = ui.input(|i| i.pointer.any_down() || i.pointer.any_pressed());
+    let primary_down = ui.input(|i| i.pointer.primary_down());
+    for &x in xs {
+        let hovered = pointer.is_some_and(|pos| (pos.x - x).abs() <= grab && y.contains(pos.y));
+        let stroke = if hovered && primary_down {
+            visuals.widgets.active.bg_stroke
+        } else if hovered && !dragging_something {
+            visuals.widgets.hovered.bg_stroke
+        } else {
+            visuals.widgets.noninteractive.bg_stroke
+        };
+        ui.painter()
+            .vline(x, y, egui::Stroke::new(1.0, stroke.color));
+    }
 }
 
 /// Table builder flags that keep 0.35 cell geometry: no padding, and edge

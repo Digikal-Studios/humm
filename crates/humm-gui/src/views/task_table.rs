@@ -283,13 +283,19 @@ pub fn ui(
     let sort = vm.sort();
 
     let mut header_union: Option<egui::Response> = None;
+    let mut resize_line_xs = Vec::new();
+    let mut header_top = None;
     let table = builder.header(row_height, |mut header| {
         for col in &visible_columns {
             let label = header_label(*col, sort);
             let mut cell_response = None;
-            header.col(|ui| {
+            let (_, cell) = header.col(|ui| {
                 cell_response = Some(interactive_cell(ui, "sort-click", label, None));
             });
+            // 0.35 drew the resize line in the middle of the 8 px gap after
+            // each resizable column, including the last.
+            resize_line_xs.push(cell.rect.right() + 4.0);
+            header_top = Some(cell.rect.top());
             if let Some(response) = &cell_response
                 && response.clicked()
             {
@@ -330,11 +336,17 @@ pub fn ui(
 
             let mut row_union: Option<egui::Response> = None;
             let mut notes_cell_response: Option<egui::Response> = None;
+            let mut body_painter = None;
+            let mut body_visuals = None;
             for col in &visible_columns {
                 let text = cell_text(vm.sorted_rows(), idx, *col, now);
                 let hover = (*col == ColumnId::Status).then(|| text.clone());
                 let mut cell_response = None;
                 row.col(|ui| {
+                    if body_painter.is_none() {
+                        body_painter = Some(ui.painter().clone());
+                        body_visuals = Some(ui.visuals().clone());
+                    }
                     cell_response = Some(interactive_cell(ui, "row-click", text, hover.as_deref()));
                 });
                 if *col == ColumnId::Notes {
@@ -353,6 +365,18 @@ pub fn ui(
                 .is_some_and(egui::Response::double_clicked);
             if notes_double_clicked {
                 actions.push(TableAction::Notes(row_id));
+            }
+
+            let row_response = row.response();
+            if let (Some(painter), Some(visuals)) = (&body_painter, &body_visuals) {
+                crate::views::paint_pre_038_row_gap_fills_on(
+                    painter,
+                    visuals,
+                    row_response.rect,
+                    idx.is_multiple_of(2),
+                    row_response.hovered(),
+                    selected,
+                );
             }
 
             let Some(response) = row_union else {
@@ -399,6 +423,11 @@ pub fn ui(
             });
         });
     });
+
+    if let Some(top) = header_top {
+        let y = egui::Rangef::new(top, ui.min_rect().bottom());
+        crate::views::paint_pre_038_resize_lines(ui, &resize_line_xs, y);
+    }
 }
 
 /// Single-line task-table row. At least the historical 20pt row, and at
