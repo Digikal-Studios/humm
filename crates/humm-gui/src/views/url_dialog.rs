@@ -79,7 +79,7 @@ pub fn ui(ctx: &egui::Context, state: &mut UrlDialog) -> Option<url::Url> {
     let mut working_text = text.clone();
     let mut working_error = error.clone();
 
-    let modal = egui::Modal::new(egui::Id::new("humm-url-dialog")).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("humm-url-dialog")).show(ctx, |ui| {
         ui.heading(tr("url-dialog-title"));
         ui.horizontal(|ui| {
             ui.label(tr("url-dialog-label"));

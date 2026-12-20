@@ -522,7 +522,7 @@ pub fn bar_ui(
             }
         }
 
-        ui.label(tr("presentation-text-size-label"));
+        let size_label = ui.label(tr("presentation-text-size-label"));
         let mut size = vm.text_size;
         if ui
             .add(
@@ -530,13 +530,14 @@ pub fn bar_ui(
                     PresentationSettings::MIN_TEXT_SIZE..=PresentationSettings::MAX_TEXT_SIZE,
                 ),
             )
+            .labelled_by(size_label.id)
             .changed()
         {
             vm.text_size = size;
             vm.pending_save_last_edit = Some(Instant::now());
         }
 
-        ui.label(tr("presentation-theme-label"));
+        let theme_label_response = ui.label(tr("presentation-theme-label"));
         let mut theme = vm.theme;
         egui::ComboBox::from_id_salt("humm-presentation-theme")
             .selected_text(theme_label(theme))
@@ -548,7 +549,9 @@ pub fn bar_ui(
                 ] {
                     ui.selectable_value(&mut theme, candidate, theme_label(candidate));
                 }
-            });
+            })
+            .response
+            .labelled_by(theme_label_response.id);
         if theme != vm.theme {
             vm.theme = theme;
             let theme_str = theme.as_str().to_string();
@@ -634,6 +637,7 @@ pub fn window_ui(
     translation_text: Option<&str>,
     style: &EffectiveStyle,
 ) {
+    crate::fonts::install(ui.ctx());
     let bg = parse_hex_color(&style.background_color).unwrap_or([255, 255, 255]);
     let fg = parse_hex_color(&style.text_color).unwrap_or([0, 0, 0]);
     let bg_color = egui::Color32::from_rgb(bg[0], bg[1], bg[2]);

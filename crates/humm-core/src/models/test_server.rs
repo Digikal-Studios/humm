@@ -405,7 +405,10 @@ mod tests {
         server.set_route("/thing.bin", Canned::ok(b"hello world".to_vec()));
 
         let url = format!("{}/thing.bin", server.base_url());
-        let response = reqwest::blocking::get(&url).expect("get");
+        let response = crate::http::blocking_client()
+            .get(&url)
+            .send()
+            .expect("get");
         assert_eq!(response.status(), reqwest::StatusCode::OK);
         assert_eq!(response.bytes().unwrap().as_ref(), b"hello world");
 
@@ -421,7 +424,7 @@ mod tests {
         let server = TestServer::start();
         server.set_route("/thing.bin", Canned::ok(b"0123456789".to_vec()));
 
-        let client = reqwest::blocking::Client::new();
+        let client = crate::http::blocking_client();
         let url = format!("{}/thing.bin", server.base_url());
         let response = client
             .get(&url)
@@ -448,7 +451,7 @@ mod tests {
         let server = TestServer::start();
         server.set_route("/thing.bin", Canned::forced_416());
 
-        let client = reqwest::blocking::Client::new();
+        let client = crate::http::blocking_client();
         let url = format!("{}/thing.bin", server.base_url());
         let response = client
             .get(&url)
@@ -461,7 +464,10 @@ mod tests {
         );
 
         // Even a non-ranged request gets the forced 416.
-        let response = reqwest::blocking::get(&url).expect("get");
+        let response = crate::http::blocking_client()
+            .get(&url)
+            .send()
+            .expect("get");
         assert_eq!(
             response.status(),
             reqwest::StatusCode::RANGE_NOT_SATISFIABLE
@@ -472,7 +478,10 @@ mod tests {
     fn unconfigured_path_is_404() {
         let server = TestServer::start();
         let url = format!("{}/nope.bin", server.base_url());
-        let response = reqwest::blocking::get(&url).expect("get");
+        let response = crate::http::blocking_client()
+            .get(&url)
+            .send()
+            .expect("get");
         assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
     }
 
@@ -485,7 +494,10 @@ mod tests {
         server.set_route_for_method("GET", "/models", Canned::ok(b"method-specific".to_vec()));
 
         let url = format!("{}/models", server.base_url());
-        let response = reqwest::blocking::get(&url).expect("get");
+        let response = crate::http::blocking_client()
+            .get(&url)
+            .send()
+            .expect("get");
         assert_eq!(response.bytes().unwrap().as_ref(), b"method-specific");
     }
 
@@ -496,7 +508,7 @@ mod tests {
         server.set_route_for_method("POST", "/models", Canned::ok(b"post-body".to_vec()));
 
         let url = format!("{}/models", server.base_url());
-        let client = reqwest::blocking::Client::new();
+        let client = crate::http::blocking_client();
 
         let get_response = client.get(&url).send().expect("get");
         assert_eq!(get_response.bytes().unwrap().as_ref(), b"get-body");
@@ -512,7 +524,7 @@ mod tests {
         server.set_route_for_method("GET", "/models", Canned::ok(b"get-only".to_vec()));
 
         let url = format!("{}/models", server.base_url());
-        let client = reqwest::blocking::Client::new();
+        let client = crate::http::blocking_client();
 
         // GET matches the method-specific route...
         let get_response = client.get(&url).send().expect("get");
@@ -531,7 +543,7 @@ mod tests {
         server.set_route_for_method("GET", "/models", Canned::status(401));
 
         let url = format!("{}/models", server.base_url());
-        let client = reqwest::blocking::Client::new();
+        let client = crate::http::blocking_client();
 
         let first = client.get(&url).send().expect("get 1");
         assert_eq!(first.status(), reqwest::StatusCode::OK);
@@ -570,7 +582,7 @@ mod tests {
                     .expect("mime"),
             );
 
-        let client = reqwest::blocking::Client::new();
+        let client = crate::http::blocking_client();
         let url = format!("{}/upload", server.base_url());
         let response = client.post(&url).multipart(form).send().expect("post");
         assert_eq!(response.status(), reqwest::StatusCode::OK);

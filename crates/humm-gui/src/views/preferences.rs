@@ -151,6 +151,9 @@ pub fn ui(
     current_shortcuts: &ShortcutMap,
     dialogs: &dyn FileDialogs,
 ) {
+    // Bare kittest harnesses never go through `HummApp::new`, so install the
+    // same CJK/symbol fallback production uses before any glyph is laid out.
+    crate::fonts::install(ui.ctx());
     // `horizontal_wrapped`, not `horizontal` (F-101 ride-along, design spec
     // §7.1/M7 finding): at `ui.font_size = 24` the six tabs' rendered widths
     // sum past the window's 650pt min width (`app.rs::HummApp::

@@ -66,7 +66,7 @@ pub fn dialog_ui(ctx: &egui::Context, state: &mut UpdateNoticeState, current_ver
     };
 
     let mut close = false;
-    let modal = egui::Modal::new(egui::Id::new("humm-update-dialog")).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("humm-update-dialog")).show(ctx, |ui| {
         ui.set_min_width(360.0);
         ui.heading(tr("update-dialog-title"));
         ui.label(tr("update-dialog-header"));

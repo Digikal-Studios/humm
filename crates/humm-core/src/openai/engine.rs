@@ -84,10 +84,10 @@ impl OpenAiEngine {
         // to fail to build; on the theoretical error we fall back to the
         // default client rather than panicking — the non-`expect` pattern
         // `live::export`/`telemetry` already use for reqwest client builds.
-        let client = reqwest::blocking::Client::builder()
+        let client = crate::http::blocking_client_builder()
             .timeout(Self::REQUEST_TIMEOUT)
             .build()
-            .unwrap_or_else(|_| reqwest::blocking::Client::new());
+            .unwrap_or_else(|_| crate::http::blocking_client());
         OpenAiEngine {
             cfg,
             encoder,

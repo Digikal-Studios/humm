@@ -321,6 +321,7 @@ pub fn ui(
     shortcuts_generation: &Arc<AtomicUsize>,
     current_map: &ShortcutMap,
 ) {
+    crate::fonts::install(ui.ctx());
     let currently_capturing = state.capturing;
     let conflicts = shortcuts::conflicts(current_map);
     let mut clicked_action: Option<ShortcutAction> = None;

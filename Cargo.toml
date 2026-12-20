@@ -28,15 +28,20 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 directories = "6"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json", "multipart"] }
-sha2 = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider", "json", "multipart"] }
+# Direct so humm-core can install the ring provider that reqwest 0.13
+# `rustls-no-provider` requires. default-features stay off so aws-lc is not
+# pulled in.
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-root-certs = "1"
+sha2 = "0.11"
 csv = "1"
-zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 log = { version = "0.4", features = ["std"] }
 whisper-rs = "0.16"
 cpal = "0.18"
-rubato = "4"
-rtrb = "0.3"
+rubato = "5"
+rtrb = "0.4"
 clap = { version = "4", features = ["derive"] }
 ctrlc = "3"
 tempfile = "3"
@@ -47,31 +52,30 @@ assert_cmd = "2"
 predicates = "3"
 uuid = { version = "1", features = ["v4", "serde"] }
 url = { version = "2", features = ["serde"] }
-flume = "0.11"
-toml = "0.9"
-rusqlite = { version = "0.40", features = ["bundled"] }
+flume = "0.12"
+toml = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }
 keyring = "4"
 fd-lock = "4"
-egui = "0.35"
-eframe = { version = "0.35", features = ["persistence"] }
-egui_extras = { version = "0.35", features = ["serde"] }
-rfd = "0.17"
+# 0.38 made emoji fallbacks optional. Keep the 0.35 default set so symbols
+# such as the shortcuts-tab ↺ still resolve.
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
+eframe = { version = "0.38", features = ["persistence"] }
+egui_extras = { version = "0.38", features = ["serde"] }
+rfd = "0.18"
 fluent = "0.17"
 unic-langid = { version = "0.9", features = ["macros"] }
 open = "5"
 regex = "1"
-egui_kittest = { version = "0.35", features = ["eframe"] }
-notify = "8"
+egui_kittest = { version = "0.38", features = ["eframe"] }
+notify = "9"
 ab_glyph = "0.2"
-nix = { version = "0.31", default-features = false, features = ["signal"] }
+nix = { version = "0.32", default-features = false, features = ["signal"] }
 # F-087 (M8): sample-selection randomness for the Speaker-ID window's Play
 # sample button (`humm-gui`'s `speaker_id` module) — picks a random candidate
 # segment for the chosen speaker (Buzz `random.choice`,
-# `speaker_identification_widget.py:714`). Pinned to `0.8` (not `0.9`/`0.10`):
-# `speakrs`'s own dependency chain (`cauchy` -> `ndarray-linalg`) already
-# resolves `rand 0.8.7` into the workspace lockfile, so this adds no new
-# major version to the dependency graph.
-rand = "0.8"
+# `speaker_identification_widget.py:714`).
+rand = "0.10"
 # F-112 (M8): pure-Rust DeepFilterNet3 noise reduction. Git-pinned per
 # `validation/m8-spikes/README.md` Spike A / ADR-011 addendum — the
 # crates.io release is stale (DeepFilterNet1-era 0.2.5); this rev is tag

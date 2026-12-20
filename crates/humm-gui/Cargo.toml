@@ -35,6 +35,10 @@ url = { workspace = true }
 uuid.workspace = true
 notify = { workspace = true }
 rand = { workspace = true }
+serde = { workspace = true }
+# gui.ron is eframe's RON persistence file. Reading the egui 0.35 TableState
+# entry needs the same format; ron is already in the lockfile through eframe.
+ron = "0.12"
 
 [dev-dependencies]
 egui_kittest = { workspace = true }

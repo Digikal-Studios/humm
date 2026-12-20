@@ -1182,7 +1182,7 @@ impl HummApp {
                 .raw
                 .dropped_files
                 .iter()
-                .filter_map(|file| file.path.clone())
+                .map(|file| file.path().to_path_buf())
                 .collect()
         });
         if dropped.is_empty() {
@@ -4241,6 +4241,11 @@ impl eframe::App for HummApp {
     /// than a bare `&egui::Context` — `egui::Ui::ctx()` gets the `Context`
     /// back when something (like the event pump) needs to own a clone of it.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // `new_for_test` has no CreationContext, so the CJK fallback that
+        // `HummApp::new` installs never ran. kittest panics on a missing
+        // glyph; install the same fonts here so tests match production.
+        fonts::install(ui.ctx());
+        crate::views::restore_pre_038_table_look(ui.ctx());
         if self.event_queue.is_none() {
             self.event_queue = Some(events::spawn_event_pump(
                 self.services.events.clone(),

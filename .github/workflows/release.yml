@@ -43,7 +43,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   # Pin the shipped toolchain (do not float on "stable").
-  RUSTUP_TOOLCHAIN: "1.99.1"
+  RUSTUP_TOOLCHAIN: "1.100.1"
   HOMEBREW_NO_AUTO_UPDATE: "1"
   HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
 
@@ -72,7 +72,7 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -164,7 +164,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.matrix.outputs.include) }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -249,23 +249,34 @@ jobs:
       # Do NOT pass env:true on install-llvm-action (CC/CXX=clang).
       # Clang must be ≥22: VS 18 / MSVC 14.52 STL asserts STL1000
       # ("expected Clang 22 or newer") when clang-cl 20.1.8 compiles ggml.
-      # install-llvm-action v2.0.8 has no LLVM 22 asset, so force-url pins
-      # the woa64 installer from llvmorg-22.1.8.
+      # llvmorg-23.1.8 ships the woa64 MSI and the aarch64-pc-windows-msvc
+      # tarball; force-url pins the tarball because the action extracts
+      # with 7z rather than running an installer.
       - name: Install native ARM64 LLVM (Windows ARM64)
         if: matrix.os == 'windows-11-arm'
-        uses: KyleMayes/install-llvm-action@98e68e10c96dffcb7bfed8b2144541a66b49aa02 # v2.0.8
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
         with:
-          version: "22.1.8"
-          directory: "C:/llvm-woa64-22.1.8"
+          version: "23.1.8"
+          directory: "C:/llvm-woa64-23.1.8"
           arch: arm64
-          force-url: https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-woa64.exe
+          force-url: https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/clang+llvm-23.1.8-aarch64-pc-windows-msvc.tar.xz
 
       - name: Configure clang-cl for whisper.cpp (Windows ARM64)
         if: matrix.os == 'windows-11-arm'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $llvmBin = "C:\llvm-woa64-22.1.8\bin"
+          $llvmRoot = "C:\llvm-woa64-23.1.8"
+          $llvmBin = Join-Path $llvmRoot "bin"
+          # The clang+llvm tarball extracts into a nested top-level folder.
+          if (-not (Test-Path "$llvmBin\libclang.dll")) {
+            $nested = Get-ChildItem $llvmRoot -Directory |
+              Where-Object { Test-Path (Join-Path $_.FullName "bin\libclang.dll") } |
+              Select-Object -First 1
+            if ($nested) {
+              Get-ChildItem $nested.FullName | Move-Item -Destination $llvmRoot -Force
+            }
+          }
           if (-not (Test-Path "$llvmBin\libclang.dll")) {
             throw "missing ARM64 libclang.dll under $llvmBin"
           }
@@ -330,13 +341,13 @@ jobs:
             Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER=$link"
 
-      - name: Install Rust 1.99.1
+      - name: Install Rust 1.100.1
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: "1.99.1"
+          toolchain: "1.100.1"
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: release-${{ matrix.artifact }}
           save-if: ${{ github.event_name != 'pull_request' }}
@@ -426,7 +437,7 @@ jobs:
           rm -rf "${STAGE}"
 
       - name: Upload archive
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: humm-${{ needs.version.outputs.version }}-${{ matrix.artifact }}
           path: dist/humm-${{ needs.version.outputs.version }}-${{ matrix.artifact }}.${{ matrix.archive }}
@@ -450,7 +461,7 @@ jobs:
       contents: write
       actions: read
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -467,7 +478,7 @@ jobs:
           fi
 
       - name: Download archives
-        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: release-assets
           pattern: humm-${{ needs.version.outputs.version }}-*

@@ -100,13 +100,19 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
     let mut should_commit = false;
     let row_count = vm.rows.len();
 
-    let mut builder = TableBuilder::new(ui)
-        .id_salt(TABLE_ID_SALT)
-        .striped(true)
-        .sense(Sense::click())
-        .resizable(false)
-        .max_scroll_height(table_height)
-        .cell_layout(egui::Layout::left_to_right(egui::Align::TOP));
+    crate::views::restore_pre_038_table_look(ui.ctx());
+    // Read before the table borrows `ui`: egui_extras removes the delayed
+    // hover index when the body starts, and the cell hover fill uses it.
+    let hovered_row = crate::views::pre_038_hovered_row(ui, TABLE_ID_SALT);
+    let mut builder = crate::views::pre_038_table(
+        TableBuilder::new(ui)
+            .id_salt(TABLE_ID_SALT)
+            .striped(true)
+            .sense(Sense::click())
+            .resizable(false)
+            .max_scroll_height(table_height)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::TOP)),
+    );
     for col in &columns {
         builder = builder.column(column_spec(*col));
     }
@@ -122,10 +128,15 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
                 });
             }
         })
-        .body(|body| {
+        .body(|mut body| {
+            // Body clip, not a cell clip: `Column::exact` clips, and a
+            // clipped 0.38 cell would hide the 1.5 px gap bands.
+            let body_painter = body.ui_mut().painter().clone();
+            let body_visuals = body.ui_mut().visuals().clone();
             body.rows(row_height, row_count, |mut row| {
                 let idx = row.index();
                 row.set_selected(vm.selected == Some(idx));
+                let mut row_layout = egui::Rect::NOTHING;
                 for &col in &columns {
                     let editing_here = editing
                         .as_ref()
@@ -139,6 +150,9 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
                     };
                     let mut response = None;
                     row.col(|ui| {
+                        // Current cell layout, not Response::rect: egui 0.38
+                        // prefers last frame's widget rect on the response.
+                        row_layout = row_layout.union(ui.max_rect());
                         if editing_here {
                             if render_editor(ui, editing.as_mut().expect("editing cell")) {
                                 should_commit = true;
@@ -156,6 +170,14 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
                         }
                     }
                 }
+                crate::views::paint_pre_038_row_gap_fills_on(
+                    &body_painter,
+                    &body_visuals,
+                    row_layout,
+                    idx.is_multiple_of(2),
+                    hovered_row == Some(idx),
+                    vm.selected == Some(idx),
+                );
             });
         });
 
@@ -233,8 +255,8 @@ fn cell_display(row: &SegmentRow, col: EditCol) -> String {
 fn interactive_cell(ui: &mut egui::Ui, col: EditCol, text: String) -> egui::Response {
     ui.add(egui::Label::new(text).wrap().selectable(false));
     let rect = ui.max_rect();
-    let id = ui.id().with(col_salt(col));
-    ui.interact(rect, id, Sense::click())
+    let id = ui.scope_id().with(col_salt(col));
+    ui.interact(rect, id, Sense::CLICK)
 }
 
 /// A short, per-column-stable id-salt for the cell interact id.
@@ -301,8 +323,9 @@ fn render_timestamp_editor(ui: &mut egui::Ui, editor: &mut CellEditor) -> bool {
             || input.consume_key(Modifiers::NONE, Key::Tab)
     });
 
-    let response =
-        ui.add(egui::TextEdit::singleline(&mut editor.buffer).desired_width(f32::INFINITY));
+    let response = ui
+        .add(egui::TextEdit::singleline(&mut editor.buffer).desired_width(f32::INFINITY))
+        .accessible_name(column_header(editor.col));
     // Strip anything outside [0-9:.] (Buzz's `^[0-9:.]*$` validator).
     if response.changed() {
         editor
@@ -327,11 +350,13 @@ fn render_text_editor(ui: &mut egui::Ui, editor: &mut CellEditor) -> bool {
             || input.consume_key(Modifiers::NONE, Key::Tab)
             || input.consume_key(Modifiers::NONE, Key::Escape)
     });
-    let response = ui.add(
-        egui::TextEdit::multiline(&mut editor.buffer)
-            .desired_width(f32::INFINITY)
-            .desired_rows(3),
-    );
+    let response = ui
+        .add(
+            egui::TextEdit::multiline(&mut editor.buffer)
+                .desired_width(f32::INFINITY)
+                .desired_rows(3),
+        )
+        .accessible_name(column_header(editor.col));
     if editor.just_opened {
         response.request_focus();
         editor.just_opened = false;

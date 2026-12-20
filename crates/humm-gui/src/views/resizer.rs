@@ -263,6 +263,7 @@ pub fn save_segments(
 /// transcript" toggle persists immediately. `settings`/`settings_path` are for
 /// that one persist, mirroring `viewer_ui`'s find-bar persistence.
 pub fn ui(ui: &mut egui::Ui, vm: &mut ResizerVm, settings: &Mutex<Settings>, settings_path: &Path) {
+    crate::fonts::install(ui.ctx());
     // While a merge worker runs, the OS window is hidden (`ViewportCommand::
     // Visible(false)` in the host closure); render a plain busy label in case
     // the hide has not taken effect yet, and touch no form state.
@@ -319,8 +320,9 @@ fn extend_section(ui: &mut egui::Ui, vm: &mut ResizerVm) {
     heading(ui, "resizer-extend-heading");
     ui.group(|ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(tr("resizer-extend-label"));
-            ui.add(egui::TextEdit::singleline(&mut vm.extend_amount).desired_width(60.0));
+            let label = ui.label(tr("resizer-extend-label"));
+            ui.add(egui::TextEdit::singleline(&mut vm.extend_amount).desired_width(60.0))
+                .labelled_by(label.id);
             if ui.button(tr("resizer-extend-button")).clicked() {
                 vm.pending_action = Some(ResizerAction::Extend);
                 // The resizer window is itself a deferred child viewport, so
@@ -340,8 +342,9 @@ fn resize_section(ui: &mut egui::Ui, vm: &mut ResizerVm) {
     let group = ui.add_enabled_ui(enabled, |ui| {
         ui.group(|ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(tr("resizer-resize-label"));
-                ui.add(egui::DragValue::new(&mut vm.target_chars).range(1..=100));
+                let label = ui.label(tr("resizer-resize-label"));
+                ui.add(egui::DragValue::new(&mut vm.target_chars).range(1..=100))
+                    .labelled_by(label.id);
                 if ui.button(tr("resizer-resize-button")).clicked() {
                     vm.pending_action = Some(ResizerAction::Resize);
                     // See the Extend button above: same deferred-child-
@@ -387,8 +390,9 @@ fn merge_section(ui: &mut egui::Ui, vm: &mut ResizerVm) {
 /// One merge checkbox + its adjoining text field.
 fn merge_row(ui: &mut egui::Ui, label_key: &str, field: &mut (bool, String)) {
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut field.0, tr(label_key));
-        ui.add(egui::TextEdit::singleline(&mut field.1).desired_width(180.0));
+        let label = ui.checkbox(&mut field.0, tr(label_key));
+        ui.add(egui::TextEdit::singleline(&mut field.1).desired_width(180.0))
+            .labelled_by(label.id);
     });
 }
 
@@ -791,6 +795,9 @@ mod tests {
 
         let mut harness = Harness::new_ui_state(
             |ui: &mut egui::Ui, state: &mut (ResizerVm, Mutex<Settings>, PathBuf)| {
+                // kittest panics on missing glyphs; production installs Noto SC
+                // in `HummApp::new`. This harness never goes through that path.
+                crate::fonts::install(ui.ctx());
                 super::ui(ui, &mut state.0, &state.1, &state.2);
             },
             state,

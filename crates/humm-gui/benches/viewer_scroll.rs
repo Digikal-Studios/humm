@@ -246,7 +246,7 @@ fn probe_row_height(ctx: &egui::Context) -> f32 {
 /// One rendered frame: `Context::run_ui` over a `CentralPanel` containing the
 /// real `viewer_table::ui`, with a `MouseWheel` event of `delta_y` points
 /// (negative scrolls down) and the pointer parked at the viewport center.
-/// Returns the `CentralPanel`'s `ui.id()` (for the scroll-state id).
+/// Returns the `CentralPanel`'s `ui.scope_id()` (for the scroll-state id).
 fn drive_one_frame(ctx: &egui::Context, vm: &mut ViewerVm, deps: &ViewerDeps, delta_y: f32) -> Id {
     let screen_rect = Rect::from_min_size(Pos2::ZERO, vec2(VIEWPORT.0, VIEWPORT.1));
     let pointer = screen_rect.center();
@@ -258,6 +258,7 @@ fn drive_one_frame(ctx: &egui::Context, vm: &mut ViewerVm, deps: &ViewerDeps, de
                 unit: MouseWheelUnit::Point,
                 delta: Vec2::new(0.0, delta_y),
                 phase: TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
                 modifiers: Modifiers::NONE,
             },
         ],
@@ -267,7 +268,7 @@ fn drive_one_frame(ctx: &egui::Context, vm: &mut ViewerVm, deps: &ViewerDeps, de
     let central_ui_id = Cell::new(None);
     let output = ctx.run_ui(raw_input, |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
-            central_ui_id.set(Some(ui.id()));
+            central_ui_id.set(Some(ui.scope_id()));
             let applied = viewer_table::ui(ui, vm, deps);
             std::hint::black_box(&applied);
         });
@@ -296,7 +297,7 @@ fn scroll_area_state_id(central_ui_id: Id) -> Id {
 /// `None` before the table has ever scrolled.
 fn current_scroll_offset(ctx: &egui::Context, central_ui_id: Id) -> Option<f32> {
     let id = scroll_area_state_id(central_ui_id);
-    egui::containers::scroll_area::State::load(ctx, id).map(|state| state.offset.y)
+    egui::containers::scroll_area::State::load(ctx, id).map(|state| state.clamped_offset().y)
 }
 
 /// Runs a handful of frames with the real production `viewer_table::ui` and

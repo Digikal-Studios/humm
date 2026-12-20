@@ -191,6 +191,7 @@ pub fn recording_ui(
     settings: &Mutex<Settings>,
     settings_path: &Path,
 ) {
+    crate::fonts::install(ui.ctx());
     let stopped = vm.status == RecordingStatus::Stopped;
 
     ui.add_enabled_ui(stopped, |ui| {
@@ -235,7 +236,7 @@ pub fn recording_ui(
         ui.separator();
 
         ui.horizontal(|ui| {
-            ui.label(tr("recording-microphone-label"));
+            let mic_label = ui.label(tr("recording-microphone-label"));
             let devices = vm.devices.clone();
             let current_name = vm
                 .selected_device
@@ -253,7 +254,9 @@ pub fn recording_ui(
                             clicked_id = Some(device.id.clone());
                         }
                     }
-                });
+                })
+                .response
+                .labelled_by(mic_label.id);
             if let Some(id) = clicked_id {
                 vm.on_device_changed(id, deps);
             }
@@ -408,7 +411,7 @@ pub fn recording_ui(
         let (title, body) = sheet_modal_title_and_body(modal);
         let mut close = false;
         let modal_response =
-            egui::Modal::new(egui::Id::new("humm-recording-key-modal")).show(ui.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("humm-recording-key-modal")).show(ui.ctx(), |ui| {
                 ui.heading(title);
                 ui.label(body);
                 if ui.button(tr("dialog-ok")).clicked() {
@@ -425,12 +428,13 @@ pub fn recording_ui(
     // download-error modal is the precedent this mirrors).
     if vm.error_dialog.is_some() {
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("humm-recording-error")).show(ui.ctx(), |ui| {
-            ui.label(vm.error_dialog.as_deref().unwrap_or_default());
-            if ui.button(tr("dialog-ok")).clicked() {
-                close = true;
-            }
-        });
+        let modal =
+            egui::Modal::new(egui::Id::unique("humm-recording-error")).show(ui.ctx(), |ui| {
+                ui.label(vm.error_dialog.as_deref().unwrap_or_default());
+                if ui.button(tr("dialog-ok")).clicked() {
+                    close = true;
+                }
+            });
         if close || modal.should_close() {
             vm.error_dialog = None;
         }

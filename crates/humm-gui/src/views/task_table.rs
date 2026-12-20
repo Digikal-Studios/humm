@@ -253,14 +253,48 @@ pub fn ui(
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
 
+    crate::views::restore_pre_038_table_look(ui.ctx());
+    // Read before the table borrows `ui`: egui_extras removes the delayed
+    // hover index when the body starts, and the cell hover fill uses it.
+    let hovered_row = crate::views::pre_038_hovered_row(ui, TABLE_ID_SALT);
     let row_height = task_table_row_height(ui.text_style_height(&egui::TextStyle::Body));
-    let mut builder = TableBuilder::new(ui)
-        .id_salt(TABLE_ID_SALT)
-        .striped(true)
-        .sense(Sense::click())
-        .resizable(true)
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-    if layout.take_pending_width_reset() {
+    let pending_width_reset = layout.take_pending_width_reset();
+    if pending_width_reset {
+        crate::views::clear_pre_038_last_column_width(ui);
+        crate::views::clear_pre_038_saved_table_widths(ui, TABLE_ID_SALT);
+    }
+    let visible_ids: Vec<&str> = visible_columns.iter().map(|col| col.id()).collect();
+    let saved_widths = crate::views::pre_038_saved_table_widths(ui, TABLE_ID_SALT, &visible_ids);
+    let mut last_auto_width = 0.0_f32;
+    let last_column = visible_columns.last().copied();
+    let last_column_initial = last_column.map(|col| {
+        crate::views::pre_038_last_column_width(ui, col.id())
+            .or_else(|| {
+                saved_widths
+                    .as_ref()
+                    .and_then(|widths| widths.last().copied())
+            })
+            .unwrap_or(col.default_width())
+    });
+    if let (Some(col), Some(width)) = (
+        last_column,
+        saved_widths
+            .as_ref()
+            .and_then(|widths| widths.last().copied()),
+    ) {
+        // Keep the width main stored in gui.ron, including the 0.35 TableState
+        // entry that 0.38.1 does not look up.
+        crate::views::seed_pre_038_last_column_width(ui, col.id(), width);
+    }
+    let mut builder = crate::views::pre_038_table(
+        TableBuilder::new(ui)
+            .id_salt(TABLE_ID_SALT)
+            .striped(true)
+            .sense(Sense::click())
+            .resizable(true)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    if pending_width_reset {
         // Clears egui_extras's persisted TableState for TABLE_ID_SALT so
         // the next `TableState::load` recomputes fresh default widths from
         // this frame's `Column::initial` values, instead of reusing
@@ -268,11 +302,24 @@ pub fn ui(
         // was clicked.
         builder.reset();
     }
-    for col in &visible_columns {
+    for (index, col) in visible_columns.iter().enumerate() {
+        let is_last = last_column == Some(*col);
+        let width = if is_last {
+            last_column_initial.unwrap_or(col.default_width())
+        } else {
+            saved_widths
+                .as_ref()
+                .and_then(|widths| widths.get(index).copied())
+                .unwrap_or(col.default_width())
+        };
+        // The last column is not resizable in egui_extras, so 0.38 does not
+        // register its handle on the cell edge. The overlay grabs the 0.35
+        // line and the stored width is fed back here.
         builder = builder.column(
-            Column::initial(col.default_width())
+            Column::initial(width)
                 .clip(true)
-                .at_least(40.0),
+                .at_least(40.0)
+                .resizable(!is_last),
         );
     }
 
@@ -280,13 +327,33 @@ pub fn ui(
     let sort = vm.sort();
 
     let mut header_union: Option<egui::Response> = None;
+    let mut resize_line_xs = Vec::new();
+    let mut resize_line_min_xs = Vec::new();
+    let mut last_column_width = 0.0;
+    let mut header_top = None;
     let table = builder.header(row_height, |mut header| {
         for col in &visible_columns {
             let label = header_label(*col, sort);
             let mut cell_response = None;
+            let mut cell_layout = egui::Rect::NOTHING;
             header.col(|ui| {
+                // Current header layout, not Response::rect: egui 0.38
+                // prefers last frame's widget rect, so a column drag would
+                // otherwise leave the line on the previous edge.
+                cell_layout = ui.max_rect();
+                if last_column == Some(*col) {
+                    last_auto_width = last_auto_width.max(content_width(ui, &label));
+                }
                 cell_response = Some(interactive_cell(ui, "sort-click", label, None));
             });
+            // 0.35 drew the resize line in the middle of the 8 px gap after
+            // each resizable column, including the last.
+            resize_line_xs.push(cell_layout.right() + 4.0);
+            // 0.35 clamped the dragged width with `at_least(40)` and kept
+            // the line on that edge: cell left + 40 + half the 8 px gap.
+            resize_line_min_xs.push(cell_layout.left() + 40.0 + 4.0);
+            last_column_width = cell_layout.width();
+            header_top = Some(cell_layout.top());
             if let Some(response) = &cell_response
                 && response.clicked()
             {
@@ -316,8 +383,12 @@ pub fn ui(
         }
     });
 
-    table.body(|body| {
+    table.body(|mut body| {
         let total_rows = vm.sorted_rows().len();
+        // Body clip, not a cell clip: clipped columns shrink the cell clip
+        // to the outer rect and would hide the 1.5 px gap bands.
+        let body_painter = body.ui_mut().painter().clone();
+        let body_visuals = body.ui_mut().visuals().clone();
         body.rows(row_height, total_rows, |mut row| {
             let idx = row.index();
             let row_id = vm.sorted_rows()[idx].id;
@@ -327,11 +398,18 @@ pub fn ui(
 
             let mut row_union: Option<egui::Response> = None;
             let mut notes_cell_response: Option<egui::Response> = None;
+            let mut row_layout = egui::Rect::NOTHING;
             for col in &visible_columns {
                 let text = cell_text(vm.sorted_rows(), idx, *col, now);
                 let hover = (*col == ColumnId::Status).then(|| text.clone());
                 let mut cell_response = None;
                 row.col(|ui| {
+                    // Current cell layout, not Response::rect: egui 0.38
+                    // prefers last frame's widget rect on the response.
+                    row_layout = row_layout.union(ui.max_rect());
+                    if last_column == Some(*col) {
+                        last_auto_width = last_auto_width.max(content_width(ui, &text));
+                    }
                     cell_response = Some(interactive_cell(ui, "row-click", text, hover.as_deref()));
                 });
                 if *col == ColumnId::Notes {
@@ -351,6 +429,15 @@ pub fn ui(
             if notes_double_clicked {
                 actions.push(TableAction::Notes(row_id));
             }
+
+            crate::views::paint_pre_038_row_gap_fills_on(
+                &body_painter,
+                &body_visuals,
+                row_layout,
+                idx.is_multiple_of(2),
+                hovered_row == Some(idx),
+                selected,
+            );
 
             let Some(response) = row_union else {
                 return;
@@ -396,6 +483,34 @@ pub fn ui(
             });
         });
     });
+
+    if let (Some(col), true) = (last_column, last_column_width > 0.0) {
+        // First frame after launch still shows the width restored from
+        // gui.ron. Store it before the next frame resets a non-resizable
+        // column to Column::initial.
+        crate::views::seed_pre_038_last_column_width(ui, col.id(), last_column_width);
+    }
+    if let Some(top) = header_top {
+        let y = egui::Rangef::new(top, ui.min_rect().bottom());
+        // 0.38 grabs the last column at the cell edge. 0.35 grabbed the
+        // painted line at last.right()+4 within the default 3 px radius.
+        let last_dragged = crate::views::grab_pre_038_last_column(
+            ui,
+            resize_line_xs.last().copied(),
+            last_column_width,
+            last_column.map(ColumnId::id).unwrap_or(""),
+            last_auto_width,
+            y,
+        );
+        crate::views::paint_pre_038_resize_lines(
+            ui,
+            &resize_line_xs,
+            &resize_line_min_xs,
+            y,
+            TABLE_ID_SALT,
+            last_dragged,
+        );
+    }
 }
 
 /// Single-line task-table row. At least the historical 20pt row, and at
@@ -486,6 +601,21 @@ fn apply_row_click(
 /// identity already comes from the table's own per-cell id salting), so a
 /// short fixed string per call site (`"sort-click"`, `"row-click"`) is
 /// enough.
+/// Untruncated text width, the content size 0.35 used for double-click auto-size.
+fn content_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font_id = ui
+        .style()
+        .override_font_id
+        .clone()
+        .unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()));
+    ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), font_id, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    })
+}
+
 fn interactive_cell(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -494,8 +624,11 @@ fn interactive_cell(
 ) -> egui::Response {
     ui.label(text);
     let rect = ui.max_rect();
-    let id = ui.id().with(id_salt);
-    let response = ui.interact(rect, id, Sense::click());
+    let id = ui.scope_id().with(id_salt);
+    // Click without FOCUSABLE: egui 0.38 registers a focusable interact as
+    // a second AccessKit node named after the cell text, which made
+    // `get_by_label` ambiguous. The label itself stays the named node.
+    let response = ui.interact(rect, id, Sense::CLICK);
     if let Some(hover) = hover {
         response.on_hover_text(hover)
     } else {

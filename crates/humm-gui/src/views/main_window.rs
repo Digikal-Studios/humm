@@ -383,7 +383,7 @@ fn show_drop_overlay(ui: &mut egui::Ui) {
         return;
     }
     let screen = ui.ctx().input(|input| input.viewport_rect());
-    egui::Area::new(egui::Id::new("humm-drop-overlay"))
+    egui::Area::new(egui::Id::unique("humm-drop-overlay"))
         .order(egui::Order::Foreground)
         .fixed_pos(egui::Pos2::ZERO)
         .show(ui.ctx(), |ui| {
@@ -645,7 +645,7 @@ fn show_clear_confirm(ctx: &egui::Context, open: &mut bool, shortcut: &str) -> b
     let mut confirmed = false;
     let mut close = false;
     let title = format!("{} ({shortcut})", tr("clear-confirm-title"));
-    let modal = egui::Modal::new(egui::Id::new("humm-clear-confirm")).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("humm-clear-confirm")).show(ctx, |ui| {
         ui.heading(title);
         ui.label(tr("clear-confirm-body"));
         ui.horizontal(|ui| {

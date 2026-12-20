@@ -133,7 +133,7 @@ use humm_core::models::download::{DownloadProgress, ModelDownloader};
 use humm_core::models::registry;
 use humm_diarize::OrtDiarizer;
 use humm_store::SqliteStore;
-use rand::Rng;
+use rand::RngExt;
 
 use crate::i18n::tr;
 use crate::viewmodel::display_name_for;
@@ -673,7 +673,7 @@ impl SpeakerIdVm {
         let target = match &self.stage {
             SpeakerIdStage::Ready(ready) => {
                 pick_sample(&ready.segments, &ready.speakers, speaker_idx, |n| {
-                    rand::thread_rng().gen_range(0..n)
+                    rand::rng().random_range(0..n)
                 })
             }
             _ => None,

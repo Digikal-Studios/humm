@@ -166,7 +166,7 @@ impl Telemetry for PostHogTelemetry {
     fn capture(&self, event: Event) {
         let payload = self.payload(&event);
         std::thread::spawn(move || {
-            let Ok(client) = reqwest::blocking::Client::builder()
+            let Ok(client) = crate::http::blocking_client_builder()
                 .timeout(CAPTURE_TIMEOUT)
                 .build()
             else {
