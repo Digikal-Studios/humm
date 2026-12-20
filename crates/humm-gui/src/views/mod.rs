@@ -244,6 +244,34 @@ pub(crate) fn seed_pre_038_last_column_width(ui: &egui::Ui, column_id: &str, wid
     });
 }
 
+/// Stores the last-column width. Used by drag and by double-click auto-size.
+pub(crate) fn store_pre_038_last_column_width(ui: &egui::Ui, column_id: &str, width: f32) {
+    let id = ui.scope_id().with("humm-last-column-width");
+    ui.data_mut(|data| {
+        data.insert_persisted(
+            id,
+            LastColumnWidth {
+                column_id: column_id.to_owned(),
+                width,
+            },
+        );
+    });
+}
+
+/// True when the previous frame double-clicked the last-column resize line.
+pub(crate) fn take_pre_038_last_column_auto_size(ui: &egui::Ui) -> bool {
+    let id = ui.scope_id().with("humm-last-column-auto-size");
+    ui.data_mut(|data| data.remove_temp::<bool>(id))
+        .unwrap_or(false)
+}
+
+/// Asks the next frame to size the last column to its content, matching 0.35.
+pub(crate) fn request_pre_038_last_column_auto_size(ui: &egui::Ui) {
+    let id = ui.scope_id().with("humm-last-column-auto-size");
+    ui.data_mut(|data| data.insert_temp(id, true));
+    ui.ctx().request_repaint();
+}
+
 /// Clears the stored last-column width. Called with the table width reset.
 pub(crate) fn clear_pre_038_last_column_width(ui: &egui::Ui) {
     let id = ui.scope_id().with("humm-last-column-width");
@@ -272,20 +300,15 @@ pub(crate) fn grab_pre_038_last_column(
     if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
     }
+    if response.double_clicked() {
+        // 0.35 auto-sized a column when its resize handle was double-clicked.
+        request_pre_038_last_column_auto_size(ui);
+    }
     if response.dragged()
         && let Some(pointer) = ui.ctx().pointer_latest_pos()
     {
         let width = (column_width + pointer.x - line_x).max(40.0);
-        let store_id = ui.scope_id().with("humm-last-column-width");
-        ui.data_mut(|data| {
-            data.insert_persisted(
-                store_id,
-                LastColumnWidth {
-                    column_id: column_id.to_owned(),
-                    width,
-                },
-            );
-        });
+        store_pre_038_last_column_width(ui, column_id, width);
         ui.ctx().request_repaint();
     }
     response.dragged()

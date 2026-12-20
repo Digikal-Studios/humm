@@ -265,6 +265,8 @@ pub fn ui(
     }
     let saved_widths = crate::views::pre_038_saved_table_widths(ui, TABLE_ID_SALT)
         .filter(|widths| widths.len() == visible_columns.len());
+    let auto_size_last = crate::views::take_pre_038_last_column_auto_size(ui);
+    let mut last_auto_width = 0.0_f32;
     let last_column = visible_columns.last().copied();
     let last_column_initial = last_column.map(|col| {
         crate::views::pre_038_last_column_width(ui, col.id())
@@ -318,7 +320,8 @@ pub fn ui(
             Column::initial(width)
                 .clip(true)
                 .at_least(40.0)
-                .resizable(!is_last),
+                .resizable(!is_last)
+                .auto_size_this_frame(is_last && auto_size_last),
         );
     }
 
@@ -340,6 +343,9 @@ pub fn ui(
                 // prefers last frame's widget rect, so a column drag would
                 // otherwise leave the line on the previous edge.
                 cell_layout = ui.max_rect();
+                if auto_size_last && last_column == Some(*col) {
+                    last_auto_width = last_auto_width.max(content_width(ui, &label));
+                }
                 cell_response = Some(interactive_cell(ui, "sort-click", label, None));
             });
             // 0.35 drew the resize line in the middle of the 8 px gap after
@@ -403,6 +409,9 @@ pub fn ui(
                     // Current cell layout, not Response::rect: egui 0.38
                     // prefers last frame's widget rect on the response.
                     row_layout = row_layout.union(ui.max_rect());
+                    if auto_size_last && last_column == Some(*col) {
+                        last_auto_width = last_auto_width.max(content_width(ui, &text));
+                    }
                     cell_response = Some(interactive_cell(ui, "row-click", text, hover.as_deref()));
                 });
                 if *col == ColumnId::Notes {
@@ -482,6 +491,11 @@ pub fn ui(
         // gui.ron. Store it before the next frame resets a non-resizable
         // column to Column::initial.
         crate::views::seed_pre_038_last_column_width(ui, col.id(), last_column_width);
+    }
+    if auto_size_last && let Some(col) = last_column {
+        // 0.35 sized the column to the content measured on this sizing pass.
+        crate::views::store_pre_038_last_column_width(ui, col.id(), last_auto_width.max(40.0));
+        ui.ctx().request_repaint();
     }
 
     if let Some(top) = header_top {
@@ -594,6 +608,21 @@ fn apply_row_click(
 /// identity already comes from the table's own per-cell id salting), so a
 /// short fixed string per call site (`"sort-click"`, `"row-click"`) is
 /// enough.
+/// Untruncated text width, the content size 0.35 used for double-click auto-size.
+fn content_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font_id = ui
+        .style()
+        .override_font_id
+        .clone()
+        .unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()));
+    ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), font_id, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    })
+}
+
 fn interactive_cell(
     ui: &mut egui::Ui,
     id_salt: &str,
