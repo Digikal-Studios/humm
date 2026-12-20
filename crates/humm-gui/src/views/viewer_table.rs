@@ -101,6 +101,9 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
     let row_count = vm.rows.len();
 
     crate::views::restore_pre_038_table_look(ui.ctx());
+    // Read before the table borrows `ui`: egui_extras removes the delayed
+    // hover index when the body starts, and the cell hover fill uses it.
+    let hovered_row = crate::views::pre_038_hovered_row(ui, TABLE_ID_SALT);
     let mut builder = crate::views::pre_038_table(
         TableBuilder::new(ui)
             .id_salt(TABLE_ID_SALT)
@@ -167,13 +170,12 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
                         }
                     }
                 }
-                let row_response = row.response();
                 crate::views::paint_pre_038_row_gap_fills_on(
                     &body_painter,
                     &body_visuals,
                     row_layout,
                     idx.is_multiple_of(2),
-                    row_response.hovered(),
+                    hovered_row == Some(idx),
                     vm.selected == Some(idx),
                 );
             });

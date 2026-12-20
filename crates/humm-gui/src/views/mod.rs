@@ -146,6 +146,18 @@ pub(crate) fn paint_pre_038_resize_lines(ui: &egui::Ui, xs: &[f32], y: egui::Ran
     }
 }
 
+/// The body row egui_extras will hover-fill this frame.
+///
+/// 0.38 paints the cell hover fill from `hovered_row_index` captured on the
+/// previous frame. `Table::body` removes that temp value before the row
+/// callback runs, so read it before `TableBuilder::body`. `Response::hovered`
+/// is a different test: it hit-tests this frame against last frame's widget
+/// rect, which is one frame ahead of the cell fill.
+pub(crate) fn pre_038_hovered_row(ui: &egui::Ui, table_id_salt: &str) -> Option<usize> {
+    let state_id = ui.scope_id().with(egui::IdSalt::new(table_id_salt));
+    ui.data(|data| data.get_temp(state_id.with("__table_hovered_row")))
+}
+
 /// Table builder flags that keep 0.35 cell geometry: no padding, and edge
 /// cells flush with the content around the table.
 pub(crate) fn pre_038_table(
