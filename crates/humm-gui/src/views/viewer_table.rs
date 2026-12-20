@@ -133,6 +133,7 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
             body.rows(row_height, row_count, |mut row| {
                 let idx = row.index();
                 row.set_selected(vm.selected == Some(idx));
+                let mut row_layout = egui::Rect::NOTHING;
                 for &col in &columns {
                     let editing_here = editing
                         .as_ref()
@@ -146,6 +147,9 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
                     };
                     let mut response = None;
                     row.col(|ui| {
+                        // Current cell layout, not Response::rect: egui 0.38
+                        // prefers last frame's widget rect on the response.
+                        row_layout = row_layout.union(ui.max_rect());
                         if editing_here {
                             if render_editor(ui, editing.as_mut().expect("editing cell")) {
                                 should_commit = true;
@@ -167,7 +171,7 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
                 crate::views::paint_pre_038_row_gap_fills_on(
                     &body_painter,
                     &body_visuals,
-                    row_response.rect,
+                    row_layout,
                     idx.is_multiple_of(2),
                     row_response.hovered(),
                     vm.selected == Some(idx),

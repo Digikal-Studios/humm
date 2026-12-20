@@ -340,11 +340,15 @@ pub fn ui(
 
             let mut row_union: Option<egui::Response> = None;
             let mut notes_cell_response: Option<egui::Response> = None;
+            let mut row_layout = egui::Rect::NOTHING;
             for col in &visible_columns {
                 let text = cell_text(vm.sorted_rows(), idx, *col, now);
                 let hover = (*col == ColumnId::Status).then(|| text.clone());
                 let mut cell_response = None;
                 row.col(|ui| {
+                    // Current cell layout, not Response::rect: egui 0.38
+                    // prefers last frame's widget rect on the response.
+                    row_layout = row_layout.union(ui.max_rect());
                     cell_response = Some(interactive_cell(ui, "row-click", text, hover.as_deref()));
                 });
                 if *col == ColumnId::Notes {
@@ -369,7 +373,7 @@ pub fn ui(
             crate::views::paint_pre_038_row_gap_fills_on(
                 &body_painter,
                 &body_visuals,
-                row_response.rect,
+                row_layout,
                 idx.is_multiple_of(2),
                 row_response.hovered(),
                 selected,

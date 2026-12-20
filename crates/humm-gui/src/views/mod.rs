@@ -84,7 +84,9 @@ pub(crate) fn restore_pre_038_table_look(ctx: &egui::Context) {
 /// Paint only the gap bands, after the cell contents, so the text stays
 /// uncovered. Use the table body painter, not a cell painter: a clipped
 /// 0.38 cell shrinks its clip rect to the cell outer rect, which cuts off
-/// the 1.5 px bands.
+/// the 1.5 px bands. Place the bands from the current cell layout rect.
+/// egui 0.38 `Response::rect` prefers the previous pass, so a scrolling
+/// table would otherwise paint the bands on last frame's row.
 pub(crate) fn paint_pre_038_row_gap_fills_on(
     painter: &egui::Painter,
     visuals: &egui::Visuals,
