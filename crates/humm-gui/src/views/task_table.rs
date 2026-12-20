@@ -455,6 +455,13 @@ pub fn ui(
         });
     });
 
+    if let (Some(col), true) = (last_column, last_column_width > 0.0) {
+        // First frame after launch still shows the width restored from
+        // gui.ron. Store it before the next frame resets a non-resizable
+        // column to Column::initial.
+        crate::views::seed_pre_038_last_column_width(ui, col.id(), last_column_width);
+    }
+
     if let Some(top) = header_top {
         let y = egui::Rangef::new(top, ui.min_rect().bottom());
         // 0.38 grabs the last column at the cell edge. 0.35 grabbed the

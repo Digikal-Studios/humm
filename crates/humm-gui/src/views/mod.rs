@@ -185,6 +185,27 @@ pub(crate) fn pre_038_last_column_width(ui: &egui::Ui, column_id: &str) -> Optio
         .map(|stored| stored.width)
 }
 
+/// Records the last-column width already restored from `gui.ron`.
+///
+/// On the first frame after launch, egui_extras still shows the persisted
+/// `TableState` width. The next frame resets a non-resizable column to
+/// `Column::initial`, so that restored width has to be stored before then.
+pub(crate) fn seed_pre_038_last_column_width(ui: &egui::Ui, column_id: &str, width: f32) {
+    if width <= 0.0 || pre_038_last_column_width(ui, column_id).is_some() {
+        return;
+    }
+    let id = ui.scope_id().with("humm-last-column-width");
+    ui.data_mut(|data| {
+        data.insert_persisted(
+            id,
+            LastColumnWidth {
+                column_id: column_id.to_owned(),
+                width,
+            },
+        );
+    });
+}
+
 /// Clears the stored last-column width. Called with the table width reset.
 pub(crate) fn clear_pre_038_last_column_width(ui: &egui::Ui) {
     let id = ui.scope_id().with("humm-last-column-width");
