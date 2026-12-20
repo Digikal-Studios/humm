@@ -258,6 +258,11 @@ pub fn ui(
     // hover index when the body starts, and the cell hover fill uses it.
     let hovered_row = crate::views::pre_038_hovered_row(ui, TABLE_ID_SALT);
     let row_height = task_table_row_height(ui.text_style_height(&egui::TextStyle::Body));
+    // 0.38 grabs the last column at the cell's right edge. The 0.35 line is
+    // painted 4 px further right, outside the default 3 px grab radius.
+    // Widen the grab for this table so that handle covers the visible line.
+    let previous_grab = ui.style().interaction.resize_grab_radius_side;
+    ui.style_mut().interaction.resize_grab_radius_side = previous_grab.max(4.0);
     let mut builder = crate::views::pre_038_table(
         TableBuilder::new(ui)
             .id_salt(TABLE_ID_SALT)
@@ -445,6 +450,7 @@ pub fn ui(
             TABLE_ID_SALT,
         );
     }
+    ui.style_mut().interaction.resize_grab_radius_side = previous_grab;
 }
 
 /// Single-line task-table row. At least the historical 20pt row, and at
