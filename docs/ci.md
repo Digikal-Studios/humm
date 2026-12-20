@@ -124,9 +124,10 @@ EP DLL is copied into the archive even if `onnxruntime.dll` is absent.
 
 On `windows-11-arm`, ggml rejects plain MSVC (`MSVC is not supported for
 ARM, use clang`), and bindgen needs a native ARM64 `libclang`. The
-workflow installs LLVM **22.1.8 woa64** via `KyleMayes/install-llvm-action`
-(`arch: arm64`, `force-url` of the `llvmorg-22.1.8` woa64 installer —
-v2.0.8's asset list has no LLVM 22) into a **non-default** directory (not
+workflow installs LLVM **23.1.8** via `KyleMayes/install-llvm-action`
+(`arch: arm64`, `force-url` of the `llvmorg-23.1.8`
+`clang+llvm-23.1.8-aarch64-pc-windows-msvc.tar.xz` tarball) into a
+**non-default** directory (not
 `C:\Program Files\LLVM`), sets `LIBCLANG_PATH` to that `bin`, puts
 `clang-cl` on `PATH`, and builds `whisper-rs-sys` with
 `CC`/`CXX=clang-cl`, `CXXFLAGS=-EHsc` (dash form — Git Bash/MSYS would

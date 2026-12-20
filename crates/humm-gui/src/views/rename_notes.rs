@@ -98,10 +98,10 @@ pub fn ui(ctx: &egui::Context, state: &mut Dialog) -> Option<DialogOutcome> {
         Dialog::Rename { id, mut text } => {
             let mut outcome = None;
             let mut close = false;
-            let modal = egui::Modal::new(egui::Id::new("humm-rename-dialog")).show(ctx, |ui| {
+            let modal = egui::Modal::new(egui::Id::unique("humm-rename-dialog")).show(ctx, |ui| {
                 ui.heading(tr("rename-title"));
-                ui.label(tr("rename-label"));
-                ui.text_edit_singleline(&mut text);
+                let label = ui.label(tr("rename-label"));
+                ui.text_edit_singleline(&mut text).labelled_by(label.id);
                 ui.horizontal(|ui| {
                     if ui.button(tr("dialog-ok")).clicked() {
                         let trimmed = text.trim();
@@ -126,10 +126,10 @@ pub fn ui(ctx: &egui::Context, state: &mut Dialog) -> Option<DialogOutcome> {
         Dialog::Notes { id, mut text } => {
             let mut outcome = None;
             let mut close = false;
-            let modal = egui::Modal::new(egui::Id::new("humm-notes-dialog")).show(ctx, |ui| {
+            let modal = egui::Modal::new(egui::Id::unique("humm-notes-dialog")).show(ctx, |ui| {
                 ui.heading(tr("notes-title"));
-                ui.label(tr("notes-label"));
-                ui.text_edit_multiline(&mut text);
+                let label = ui.label(tr("notes-label"));
+                ui.text_edit_multiline(&mut text).labelled_by(label.id);
                 ui.horizontal(|ui| {
                     if ui.button(tr("dialog-ok")).clicked() {
                         outcome = Some(DialogOutcome::Notes {

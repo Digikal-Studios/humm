@@ -809,7 +809,7 @@ impl UploadClient {
     /// same non-panicking pattern rather than `.expect`) -- logs
     /// `"{failure_context}: {detail}"` via `log::error!` and returns.
     fn post(&self, body: serde_json::Value, failure_context: &str) {
-        let Ok(client) = reqwest::blocking::Client::builder()
+        let Ok(client) = crate::http::blocking_client_builder()
             .timeout(UploadClient::TIMEOUT)
             .build()
         else {

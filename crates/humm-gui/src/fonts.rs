@@ -75,6 +75,13 @@ pub fn definitions() -> FontDefinitions {
             .or_default()
             .push(NOTO_SC_KEY.to_owned());
     }
+    // Hack covers symbols the other bundled faces lack, including the
+    // speed-menu ▾. Append it so those glyphs resolve without a system font.
+    if let Some(proportional) = fonts.families.get_mut(&FontFamily::Proportional)
+        && !proportional.iter().any(|name| name == "Hack")
+    {
+        proportional.push("Hack".to_owned());
+    }
 
     fonts
 }
@@ -108,8 +115,9 @@ mod tests {
         }
     }
 
-    /// `definitions()` places `"noto-sc"` last (never first) in both
-    /// families' fallback chains.
+    /// `definitions()` appends `"noto-sc"` (never first) in both families'
+    /// fallback chains. Proportional may also carry Hack after it so symbols
+    /// such as ▾ still resolve.
     #[test]
     fn font_definitions_contain_noto_fallback() {
         let fonts = definitions();
@@ -124,10 +132,14 @@ mod tests {
                 .families
                 .get(&family)
                 .unwrap_or_else(|| panic!("{family:?} must have a fallback chain"));
-            assert_eq!(
-                chain.last().map(String::as_str),
+            assert!(
+                chain.iter().any(|name| name == NOTO_SC_KEY),
+                "{family:?} must include the noto-sc fallback, got {chain:?}"
+            );
+            assert_ne!(
+                chain.first().map(String::as_str),
                 Some(NOTO_SC_KEY),
-                "{family:?} must end with the noto-sc fallback, got {chain:?}"
+                "{family:?} must not start with noto-sc, got {chain:?}"
             );
         }
     }

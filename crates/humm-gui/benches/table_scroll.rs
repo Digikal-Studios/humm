@@ -32,7 +32,7 @@
 //! backend would deliver a trackpad/wheel gesture. `egui_extras`'s
 //! `ScrollArea` (internal to `TableBuilder::body`) owns the resulting scroll
 //! state the same way it does in the real app — persisted via
-//! `egui::Context`'s `data` map, keyed off `ui.id().with("humm-task-table")`
+//! `egui::Context`'s `data` map, keyed off `ui.scope_id().with("humm-task-table")`
 //! (task_table.rs's own `TABLE_ID_SALT`, duplicated here as
 //! [`TABLE_ID_SALT`] — this file's one deliberate coupling to that private
 //! constant, needed only so the sanity check below can read back the exact
@@ -183,7 +183,7 @@ fn synthetic_rows(count: usize) -> Vec<RowVm> {
 /// real `task_table::ui`, with a `MouseWheel` event of `delta_y` points
 /// (negative scrolls down through later rows) and the pointer parked at the
 /// viewport center so the wheel event lands on the table. Returns the
-/// `CentralPanel`'s own `ui.id()` (needed by the sanity check to compute the
+/// `CentralPanel`'s own `ui.scope_id()` (needed by the sanity check to compute the
 /// scroll area's persisted-state id; unused by the criterion loop, which
 /// only cares about wall time).
 fn drive_one_frame(
@@ -202,6 +202,7 @@ fn drive_one_frame(
                 unit: MouseWheelUnit::Point,
                 delta: Vec2::new(0.0, delta_y),
                 phase: TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
                 modifiers: Modifiers::NONE,
             },
         ],
@@ -212,7 +213,7 @@ fn drive_one_frame(
     let mut actions = Vec::new();
     let output = ctx.run_ui(raw_input, |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
-            central_ui_id.set(Some(ui.id()));
+            central_ui_id.set(Some(ui.scope_id()));
             task_table::ui(ui, vm, layout, &mut actions, false);
         });
     });
@@ -236,7 +237,7 @@ fn drive_one_frame(
 ///    production actually uses, since `IdSalt::new` hashes a `&str` and an
 ///    already-computed `IdSalt` (a `NonZeroU64` newtype) very differently
 ///    even for "the same" logical salt.
-/// 2. `Table::header` computes `state_id = ui.id().with(id_salt)`, `id_salt`
+/// 2. `Table::header` computes `state_id = ui.scope_id().with(id_salt)`, `id_salt`
 ///    here being that pre-hashed `IdSalt` from step 1.
 /// 3. `Table::body` builds its internal `ScrollArea` with
 ///    `.id_salt(state_id.with("__scroll_area"))` (a plain `Id::with(&str)`
@@ -258,7 +259,7 @@ fn drive_one_frame(
 ///    value from step 4.
 fn scroll_area_state_id(central_ui_id: Id) -> Id {
     let table_salt = egui::IdSalt::new(TABLE_ID_SALT); // step 1: TableBuilder::id_salt's pre-hash
-    let table_state_id = central_ui_id.with(table_salt); // step 2: Table::header's `ui.id().with(id_salt)`
+    let table_state_id = central_ui_id.with(table_salt); // step 2: Table::header's `ui.scope_id().with(id_salt)`
     let scroll_salt_seed = table_state_id.with("__scroll_area"); // step 3
     let scroll_salt = egui::IdSalt::new(scroll_salt_seed); // step 4: ScrollArea::id_salt's pre-hash
     central_ui_id.with(scroll_salt) // step 5: Ui::make_persistent_id
@@ -269,7 +270,7 @@ fn scroll_area_state_id(central_ui_id: Id) -> Id {
 /// persisted state yet).
 fn current_scroll_offset(ctx: &egui::Context, central_ui_id: Id) -> Option<f32> {
     let id = scroll_area_state_id(central_ui_id);
-    egui::containers::scroll_area::State::load(ctx, id).map(|state| state.offset.y)
+    egui::containers::scroll_area::State::load(ctx, id).map(|state| state.clamped_offset().y)
 }
 
 /// Runs a handful of frames with the real production `task_table::ui` and

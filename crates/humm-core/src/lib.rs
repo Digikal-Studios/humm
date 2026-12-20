@@ -14,6 +14,7 @@ pub mod error;
 pub mod export;
 pub mod folderwatch;
 pub mod format;
+pub mod http;
 pub mod instance;
 pub mod language;
 pub mod live;

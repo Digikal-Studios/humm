@@ -326,6 +326,7 @@ pub fn ui(
     secrets: &Arc<dyn SecretStore>,
     dialogs: &dyn FileDialogs,
 ) {
+    crate::fonts::install(ui.ctx());
     let mut enabled = state.enabled;
     if ui.checkbox(&mut enabled, tr("prefs-fw-enable")).changed() {
         state.enabled = enabled;
@@ -433,7 +434,7 @@ pub fn ui(
         let (title, body) = sheet_modal_title_and_body(modal);
         let mut close = false;
         let modal_response =
-            egui::Modal::new(egui::Id::new("humm-prefs-fw-key-modal")).show(ui.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("humm-prefs-fw-key-modal")).show(ui.ctx(), |ui| {
                 ui.heading(title);
                 ui.label(body);
                 if ui.button(tr("dialog-ok")).clicked() {

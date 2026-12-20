@@ -511,8 +511,10 @@ pub fn ui(
     ui.separator();
     let mut custom_url_committed = false;
     ui.horizontal(|ui| {
-        ui.label(tr("models-custom-url-label"));
-        let response = ui.text_edit_singleline(&mut state.custom_url);
+        let label = ui.label(tr("models-custom-url-label"));
+        let response = ui
+            .text_edit_singleline(&mut state.custom_url)
+            .labelled_by(label.id);
         // `lost_focus()` alone (not `changed()`): persist once the field is
         // actually committed, not on every keystroke. Covers Enter too —
         // egui's single-line `TextEdit` surrenders focus (so `lost_focus()`
@@ -559,7 +561,7 @@ pub fn ui(
     if let Some(size) = state.delete_confirm {
         let mut close = false;
         let modal =
-            egui::Modal::new(egui::Id::new("humm-models-delete-confirm")).show(ui.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("humm-models-delete-confirm")).show(ui.ctx(), |ui| {
                 ui.heading(tr("models-delete-confirm-title"));
                 ui.label(tr("models-delete-confirm-body"));
                 ui.horizontal(|ui| {
@@ -587,7 +589,7 @@ pub fn ui(
     if state.error.is_some() {
         let mut close = false;
         let modal =
-            egui::Modal::new(egui::Id::new("humm-models-download-error")).show(ui.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("humm-models-download-error")).show(ui.ctx(), |ui| {
                 ui.heading(tr("models-download-error-title"));
                 ui.label(state.error.as_deref().unwrap_or_default());
                 if ui.button(tr("dialog-ok")).clicked() {

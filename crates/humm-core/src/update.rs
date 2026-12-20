@@ -233,9 +233,12 @@ pub fn check_for_update(
         "macos_x86"
     };
 
-    let response = reqwest::blocking::get(url).map_err(|e| UpdateError::Http {
-        detail: e.to_string(),
-    })?;
+    let response = crate::http::blocking_client()
+        .get(url)
+        .send()
+        .map_err(|e| UpdateError::Http {
+            detail: e.to_string(),
+        })?;
     if !response.status().is_success() {
         return Err(UpdateError::Http {
             detail: format!("{url}: HTTP {}", response.status()),

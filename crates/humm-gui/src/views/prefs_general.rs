@@ -687,13 +687,14 @@ pub fn ui(
     validate: &ValidateFn,
     dialogs: &dyn FileDialogs,
 ) {
+    crate::fonts::install(ui.ctx());
     drain_test_result(state);
 
     // 1. UI language (Buzz row 1) -- lists exactly `AVAILABLE_LOCALES`
     // (en-only this milestone; Task 12 appends more), applies live, no
     // restart hint (ledger #L10).
     ui.horizontal(|ui| {
-        ui.label(tr("prefs-general-ui-language-label"));
+        let language_label = ui.label(tr("prefs-general-ui-language-label"));
         let mut selected = state.locale_code.clone();
         egui::ComboBox::from_id_salt("humm-prefs-general-ui-language")
             .selected_text(i18n::display_name(&selected))
@@ -705,7 +706,9 @@ pub fn ui(
                         i18n::display_name(entry.buzz_code),
                     );
                 }
-            });
+            })
+            .response
+            .labelled_by(language_label.id);
         if selected != state.locale_code {
             state.locale_code = selected;
             commit_locale(&state.locale_code, settings, settings_path);
@@ -719,7 +722,7 @@ pub fn ui(
     // Disable-GPU row's own shape below and Buzz's form-row order (label
     // column, then the control(s)).
     ui.horizontal(|ui| {
-        ui.label(tr("prefs-general-font-size-label"));
+        let font_size_label = ui.label(tr("prefs-general-font-size-label"));
         let mut custom = state.font_size_custom;
         if ui
             .checkbox(&mut custom, tr("prefs-general-font-size-custom-label"))
@@ -729,11 +732,13 @@ pub fn ui(
             commit_font_size(state, settings, settings_path, ui.ctx(), true);
         }
         let mut value = state.font_size_value;
-        let response = ui.add_enabled(
-            state.font_size_custom,
-            egui::DragValue::new(&mut value)
-                .range(UiSettings::MIN_FONT_SIZE..=UiSettings::MAX_FONT_SIZE),
-        );
+        let response = ui
+            .add_enabled(
+                state.font_size_custom,
+                egui::DragValue::new(&mut value)
+                    .range(UiSettings::MIN_FONT_SIZE..=UiSettings::MAX_FONT_SIZE),
+            )
+            .labelled_by(font_size_label.id);
         if response.changed() {
             state.font_size_value = value;
             commit_font_size(state, settings, settings_path, ui.ctx(), false);
@@ -806,8 +811,10 @@ pub fn ui(
     ui.label(egui::RichText::new(export_template_caption()).weak());
 
     ui.horizontal(|ui| {
-        ui.label(tr("prefs-general-cookie-label"));
-        let response = ui.add(egui::TextEdit::singleline(&mut state.cookie_buffer));
+        let cookie_label = ui.label(tr("prefs-general-cookie-label"));
+        let response = ui
+            .add(egui::TextEdit::singleline(&mut state.cookie_buffer))
+            .labelled_by(cookie_label.id);
         if response.changed() {
             super::prefs_feedback::clear_flash();
         }
@@ -850,7 +857,7 @@ pub fn ui(
         let (title, body) = modal_title_and_body(modal);
         let mut close = false;
         let modal_response =
-            egui::Modal::new(egui::Id::new("humm-prefs-general-modal")).show(ui.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("humm-prefs-general-modal")).show(ui.ctx(), |ui| {
                 ui.heading(title);
                 ui.label(body);
                 if ui.button(tr("dialog-ok")).clicked() {

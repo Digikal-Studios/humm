@@ -494,8 +494,11 @@ fn interactive_cell(
 ) -> egui::Response {
     ui.label(text);
     let rect = ui.max_rect();
-    let id = ui.id().with(id_salt);
-    let response = ui.interact(rect, id, Sense::click());
+    let id = ui.scope_id().with(id_salt);
+    // Click without FOCUSABLE: egui 0.38 registers a focusable interact as
+    // a second AccessKit node named after the cell text, which made
+    // `get_by_label` ambiguous. The label itself stays the named node.
+    let response = ui.interact(rect, id, Sense::CLICK);
     if let Some(hover) = hover {
         response.on_hover_text(hover)
     } else {

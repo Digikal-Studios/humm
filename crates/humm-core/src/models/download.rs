@@ -96,7 +96,7 @@ impl ModelDownloader {
     /// instead of the real HuggingFace host — for tests and mirrors.
     pub fn with_hf_base(root: impl Into<PathBuf>, hf_base: impl Into<String>) -> Self {
         ModelDownloader {
-            client: reqwest::blocking::Client::new(),
+            client: crate::http::blocking_client(),
             root: root.into(),
             hf_base: hf_base.into(),
         }

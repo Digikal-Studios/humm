@@ -63,6 +63,7 @@ pub fn viewer_ui(
     settings: &Mutex<Settings>,
     settings_path: &Path,
 ) {
+    crate::fonts::install(ui.ctx());
     // Snapshotted before *any* call that can mutate `vm.search.visible` this
     // frame (⌘F in `consume_shortcuts`, the toolbar toggle in `show_toolbar`,
     // Esc-in-input in `viewer_search::ui`) — otherwise the diff-on-change
@@ -376,7 +377,7 @@ fn show_translate_modals(
         None => {}
         Some(TranslateModal::ApiKeyRequired) => {
             let mut close = false;
-            let modal = egui::Modal::new(egui::Id::new("humm-viewer-translate-key-modal")).show(
+            let modal = egui::Modal::new(egui::Id::unique("humm-viewer-translate-key-modal")).show(
                 ui.ctx(),
                 |ui| {
                     ui.heading(tr("viewer-translate-key-required-title"));
@@ -393,7 +394,7 @@ fn show_translate_modals(
         Some(TranslateModal::Settings { model, prompt }) => {
             let mut ok_clicked = false;
             let mut cancel_clicked = false;
-            let modal = egui::Modal::new(egui::Id::new("humm-viewer-translate-settings-modal"))
+            let modal = egui::Modal::new(egui::Id::unique("humm-viewer-translate-settings-modal"))
                 .show(ui.ctx(), |ui| {
                     ui.heading(tr("viewer-translate-settings-title"));
                     render_llm_model_prompt_fields(
@@ -692,15 +693,21 @@ fn show_player_row(ui: &mut egui::Ui, vm: &mut ViewerVm) {
             let playing = player.is_playing();
             ui.horizontal(|ui| {
                 let icon = if playing { "\u{23f8}" } else { "\u{25b6}" };
-                if ui.button(icon).clicked() {
+                if ui
+                    .button(icon)
+                    .on_hover_text(tr("viewer-scroll-to-current"))
+                    .clicked()
+                {
                     toggle = true;
                 }
                 let mut value = position.0;
-                let response = ui.add(
-                    egui::Slider::new(&mut value, 0..=duration.0.max(1))
-                        .show_value(false)
-                        .trailing_fill(true),
-                );
+                let response = ui
+                    .add(
+                        egui::Slider::new(&mut value, 0..=duration.0.max(1))
+                            .show_value(false)
+                            .trailing_fill(true),
+                    )
+                    .accessible_name(tr("viewer-scroll-to-current"));
                 if response.dragged() {
                     // Live drag: seek audio only (see below).
                     seek_to = Some(Millis(value));

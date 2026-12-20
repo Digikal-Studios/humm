@@ -71,8 +71,15 @@ mod tests {
     #[test]
     fn latch_root_harvested_intent_requests_a_root_repaint() {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |_ui| {});
-        let _ = ctx.run_ui(egui::RawInput::default(), |_ui| {});
+        // egui 0.38 can keep requesting the first frames while fonts settle.
+        // Drain until the root is idle so the latch below is the only cause.
+        for _ in 0..8 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |_ui| {});
+            output.textures_delta.clear();
+            if !ctx.has_requested_repaint_for(&egui::ViewportId::ROOT) {
+                break;
+            }
+        }
         assert!(
             !ctx.has_requested_repaint_for(&egui::ViewportId::ROOT),
             "a settled context must not already be wanting a root repaint"

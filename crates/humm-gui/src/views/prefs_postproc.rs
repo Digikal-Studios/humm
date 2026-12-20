@@ -682,6 +682,7 @@ pub fn ui(
     secrets: &Arc<dyn SecretStore>,
     dialogs: &dyn FileDialogs,
 ) {
+    crate::fonts::install(ui.ctx());
     ui.label(tr("prefs-postproc-header"));
     ui.separator();
 
@@ -807,8 +808,10 @@ pub fn ui(
                     commit_merge_by_gap(state, settings, settings_path);
                 }
                 ui.horizontal(|ui| {
-                    ui.label(tr("prefs-postproc-resizer-merge-gap-seconds"));
-                    let response = ui.text_edit_singleline(&mut state.merge_gap_seconds_buffer);
+                    let label = ui.label(tr("prefs-postproc-resizer-merge-gap-seconds"));
+                    let response = ui
+                        .text_edit_singleline(&mut state.merge_gap_seconds_buffer)
+                        .labelled_by(label.id);
                     if response.lost_focus() {
                         commit_merge_gap_seconds(state, settings, settings_path);
                     }
@@ -826,8 +829,10 @@ pub fn ui(
                     commit_split_by_punctuation(state, settings, settings_path);
                 }
                 ui.horizontal(|ui| {
-                    ui.label(tr("prefs-postproc-resizer-punctuation"));
-                    let response = ui.text_edit_singleline(&mut state.punctuation_buffer);
+                    let label = ui.label(tr("prefs-postproc-resizer-punctuation"));
+                    let response = ui
+                        .text_edit_singleline(&mut state.punctuation_buffer)
+                        .labelled_by(label.id);
                     if response.lost_focus() {
                         commit_punctuation(state, settings, settings_path);
                     }
@@ -845,8 +850,10 @@ pub fn ui(
                     commit_split_by_max_length(state, settings, settings_path);
                 }
                 ui.horizontal(|ui| {
-                    ui.label(tr("prefs-postproc-resizer-max-length"));
-                    let response = ui.text_edit_singleline(&mut state.max_length_buffer);
+                    let label = ui.label(tr("prefs-postproc-resizer-max-length"));
+                    let response = ui
+                        .text_edit_singleline(&mut state.max_length_buffer)
+                        .labelled_by(label.id);
                     if response.lost_focus() {
                         commit_max_length(state, settings, settings_path);
                     }
@@ -901,10 +908,12 @@ pub fn ui(
                     }
                 });
 
-                ui.label(tr("prefs-postproc-summary-prompt"));
-                let prompt_response = ui.add(
-                    egui::TextEdit::multiline(&mut state.summary_prompt_buffer).desired_rows(4),
-                );
+                let prompt_label = ui.label(tr("prefs-postproc-summary-prompt"));
+                let prompt_response = ui
+                    .add(
+                        egui::TextEdit::multiline(&mut state.summary_prompt_buffer).desired_rows(4),
+                    )
+                    .labelled_by(prompt_label.id);
                 if prompt_response.lost_focus() {
                     commit_summary_prompt(state, settings, settings_path);
                 }
@@ -998,7 +1007,7 @@ pub fn ui(
         let (title, body) = modal_title_and_body(modal);
         let mut close = false;
         let modal_response =
-            egui::Modal::new(egui::Id::new("humm-prefs-postproc-modal")).show(ui.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("humm-prefs-postproc-modal")).show(ui.ctx(), |ui| {
                 ui.heading(title);
                 ui.label(body);
                 if ui.button(tr("dialog-ok")).clicked() {

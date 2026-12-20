@@ -21,7 +21,7 @@ signal-hook = { version = "0.4.6", default-features = false, features = ["iterat
 
 [target.'cfg(windows)'.dependencies]
 # Kill-on-close job so a console-less child dies when humm exits.
-win32job = "2.0.3"
+win32job = "2.1.0"
 
 [dev-dependencies]
 pretty_assertions.workspace = true

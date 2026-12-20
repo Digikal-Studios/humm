@@ -810,14 +810,16 @@ pub(crate) fn render_model_combo(
     include_lumii: bool,
 ) {
     ui.horizontal(|ui| {
-        ui.label(tr("options-model-label"));
+        let label = ui.label(tr("options-model-label"));
         egui::ComboBox::from_id_salt(id_salt)
             .selected_text(title_case(model_size.as_str()))
             .show_ui(ui, |ui| {
                 for size in selectable_model_sizes(custom_available, include_lumii) {
                     ui.selectable_value(model_size, size, title_case(size.as_str()));
                 }
-            });
+            })
+            .response
+            .labelled_by(label.id);
     });
 }
 
@@ -825,7 +827,7 @@ pub(crate) fn render_model_combo(
 /// (see [`render_model_combo`]'s doc comment for why/how these are shared).
 pub(crate) fn render_task_combo(ui: &mut egui::Ui, id_salt: &str, task: &mut TaskKind) {
     ui.horizontal(|ui| {
-        ui.label(tr("options-task-label"));
+        let label = ui.label(tr("options-task-label"));
         let selected = match *task {
             TaskKind::Translate => tr("task-translate"),
             TaskKind::Transcribe => tr("task-transcribe"),
@@ -836,7 +838,9 @@ pub(crate) fn render_task_combo(ui: &mut egui::Ui, id_salt: &str, task: &mut Tas
                 // Buzz order: Translate first, Transcribe second.
                 ui.selectable_value(task, TaskKind::Translate, tr("task-translate"));
                 ui.selectable_value(task, TaskKind::Transcribe, tr("task-transcribe"));
-            });
+            })
+            .response
+            .labelled_by(label.id);
     });
 }
 
@@ -849,7 +853,7 @@ pub(crate) fn render_language_combo(
     language: &mut Option<Language>,
 ) {
     ui.horizontal(|ui| {
-        ui.label(tr("options-language-label"));
+        let label = ui.label(tr("options-language-label"));
         let selected = language
             .map(|language| language.english_name().to_string())
             .unwrap_or_else(|| tr("language-detect"));
@@ -872,7 +876,9 @@ pub(crate) fn render_language_combo(
                 for candidate in all {
                     ui.selectable_value(language, Some(candidate), candidate.english_name());
                 }
-            });
+            })
+            .response
+            .labelled_by(label.id);
     });
 }
 
@@ -916,7 +922,7 @@ pub(crate) fn render_export_checkboxes(ui: &mut egui::Ui, formats: &mut BTreeSet
 /// `id_salt`.
 pub(crate) fn render_backend_combo(ui: &mut egui::Ui, id_salt: &str, backend: &mut Backend) {
     ui.horizontal(|ui| {
-        ui.label(tr("options-backend-label"));
+        let label = ui.label(tr("options-backend-label"));
         let selected = match *backend {
             Backend::Whisper => tr("options-backend-whisper"),
             Backend::OpenAiApi => tr("options-backend-openai-api"),
@@ -930,7 +936,9 @@ pub(crate) fn render_backend_combo(ui: &mut egui::Ui, id_salt: &str, backend: &m
                     Backend::OpenAiApi,
                     tr("options-backend-openai-api"),
                 );
-            });
+            })
+            .response
+            .labelled_by(label.id);
     });
 }
 
@@ -1037,8 +1045,8 @@ pub(crate) fn render_llm_model_prompt_fields(
 ) -> bool {
     let mut preset_clicked = false;
     ui.horizontal(|ui| {
-        ui.label(tr("options-llm-model-label"));
-        ui.text_edit_singleline(model);
+        let label = ui.label(tr("options-llm-model-label"));
+        ui.text_edit_singleline(model).labelled_by(label.id);
         egui::ComboBox::from_id_salt(id_salt)
             .selected_text(tr("options-llm-model-presets-button"))
             .show_ui(ui, |ui| {
@@ -1048,10 +1056,12 @@ pub(crate) fn render_llm_model_prompt_fields(
                         preset_clicked = true;
                     }
                 }
-            });
+            })
+            .response
+            .accessible_name(tr("options-llm-model-presets-button"));
     });
-    ui.label(tr("options-llm-prompt-label"));
-    ui.text_edit_multiline(prompt);
+    let prompt_label = ui.label(tr("options-llm-prompt-label"));
+    ui.text_edit_multiline(prompt).labelled_by(prompt_label.id);
     preset_clicked
 }
 
@@ -1097,7 +1107,7 @@ pub fn ui(
     let mut outcome = None;
     let mut close = false;
 
-    let modal_response = egui::Modal::new(egui::Id::new("humm-options-sheet")).show(ctx, |ui| {
+    let modal_response = egui::Modal::new(egui::Id::unique("humm-options-sheet")).show(ctx, |ui| {
         ui.set_min_width(420.0);
 
         let header = header_text(request);
@@ -1161,11 +1171,13 @@ pub fn ui(
         render_export_checkboxes(ui, &mut state.formats);
 
         egui::CollapsingHeader::new(tr("options-advanced")).show(ui, |ui| {
-            ui.label(tr("options-initial-prompt-label"));
-            ui.text_edit_multiline(&mut state.initial_prompt);
+            let prompt_label = ui.label(tr("options-initial-prompt-label"));
+            ui.text_edit_multiline(&mut state.initial_prompt)
+                .labelled_by(prompt_label.id);
             if hf_repo_row_visible(state) {
-                ui.label(tr("options-hf-repo-label"));
-                ui.text_edit_singleline(&mut state.hf_repo);
+                let repo_label = ui.label(tr("options-hf-repo-label"));
+                ui.text_edit_singleline(&mut state.hf_repo)
+                    .labelled_by(repo_label.id);
             }
             ui.separator();
             render_llm_translation_block(ui, "humm-options-llm-model-presets", state);
@@ -1212,7 +1224,7 @@ pub fn ui(
     if !close && let Some(pending) = *modal {
         let (title, body) = sheet_modal_title_and_body(pending);
         let mut modal_close = false;
-        let key_modal_response = egui::Modal::new(egui::Id::new("humm-options-sheet-key-modal"))
+        let key_modal_response = egui::Modal::new(egui::Id::unique("humm-options-sheet-key-modal"))
             .show(ctx, |ui| {
                 ui.heading(title);
                 ui.label(body);

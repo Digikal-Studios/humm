@@ -304,6 +304,7 @@ pub fn ui(
     settings_path: &Path,
     dialogs: &dyn FileDialogs,
 ) {
+    crate::fonts::install(ctx);
     if std::mem::take(advanced_requested) && sheet.is_none() {
         let rs = {
             let guard = settings
@@ -321,14 +322,15 @@ pub fn ui(
     };
 
     let mut close = false;
-    let modal = egui::Modal::new(egui::Id::new("humm-recording-advanced")).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("humm-recording-advanced")).show(ctx, |ui| {
         ui.set_min_width(480.0);
         ui.heading(tr("recording-advanced-title"));
         ui.separator();
 
         heading(ui, "recording-advanced-speech-heading");
-        ui.label(tr("recording-advanced-initial-prompt-label"));
-        ui.text_edit_multiline(&mut options.initial_prompt);
+        let prompt_label = ui.label(tr("recording-advanced-initial-prompt-label"));
+        ui.text_edit_multiline(&mut options.initial_prompt)
+            .labelled_by(prompt_label.id);
 
         ui.add_space(8.0);
         heading(ui, "recording-advanced-translation-heading");
@@ -428,17 +430,18 @@ fn recording_block(
     dialogs: &dyn FileDialogs,
 ) {
     ui.horizontal(|ui| {
-        ui.label(tr("recording-advanced-silence-threshold-label"));
+        let label = ui.label(tr("recording-advanced-silence-threshold-label"));
         ui.add(
             egui::DragValue::new(&mut options.silence_threshold)
                 .range(0.0..=1.0)
                 .speed(0.0005)
                 .fixed_decimals(4),
-        );
+        )
+        .labelled_by(label.id);
     });
 
     ui.horizontal(|ui| {
-        ui.label(tr("recording-advanced-mode-label"));
+        let mode_label_response = ui.label(tr("recording-advanced-mode-label"));
         let mut mode_index = state.mode_index;
         egui::ComboBox::from_id_salt("humm-recording-advanced-mode")
             .selected_text(mode_label(RecordingMode::from_index(mode_index)))
@@ -453,7 +456,9 @@ fn recording_block(
                 {
                     ui.selectable_value(&mut mode_index, idx, mode_label(mode));
                 }
-            });
+            })
+            .response
+            .labelled_by(mode_label_response.id);
         if mode_index != state.mode_index {
             state.mode_index = mode_index;
             persist_recording(settings, settings_path, |rs| rs.mode = mode_index);
@@ -462,7 +467,7 @@ fn recording_block(
 
     if is_append_and_correct(state.mode_index) {
         ui.horizontal(|ui| {
-            ui.label(tr("recording-advanced-step-label"));
+            let label = ui.label(tr("recording-advanced-step-label"));
             ui.add(
                 egui::DragValue::new(&mut options.transcription_step)
                     .range(
@@ -471,7 +476,8 @@ fn recording_block(
                     )
                     .speed(0.1)
                     .fixed_decimals(1),
-            );
+            )
+            .labelled_by(label.id);
         });
         let mut hide = state.hide_unconfirmed;
         if ui
@@ -483,8 +489,10 @@ fn recording_block(
         }
     } else {
         ui.horizontal(|ui| {
-            ui.label(tr("recording-advanced-separator-label"));
-            let resp = ui.text_edit_singleline(&mut state.separator_display);
+            let label = ui.label(tr("recording-advanced-separator-label"));
+            let resp = ui
+                .text_edit_singleline(&mut state.separator_display)
+                .labelled_by(label.id);
             if resp.changed()
                 && let Some(literal) = unescape_separator(&state.separator_display)
             {
@@ -506,8 +514,10 @@ fn recording_block(
 
     ui.add_enabled_ui(state.export_enabled, |ui| {
         ui.horizontal(|ui| {
-            ui.label(tr("recording-advanced-export-folder-label"));
-            let resp = ui.text_edit_singleline(&mut state.export_folder);
+            let label = ui.label(tr("recording-advanced-export-folder-label"));
+            let resp = ui
+                .text_edit_singleline(&mut state.export_folder)
+                .labelled_by(label.id);
             if resp.changed() {
                 let folder = non_empty_path(&state.export_folder);
                 persist_recording(settings, settings_path, |rs| rs.export_folder = folder);
@@ -524,8 +534,10 @@ fn recording_block(
         });
 
         ui.horizontal(|ui| {
-            ui.label(tr("recording-advanced-export-file-name-label"));
-            let resp = ui.text_edit_singleline(&mut state.export_file_name);
+            let label = ui.label(tr("recording-advanced-export-file-name-label"));
+            let resp = ui
+                .text_edit_singleline(&mut state.export_file_name)
+                .labelled_by(label.id);
             if resp.changed() {
                 let name = non_empty_trimmed(&state.export_file_name);
                 persist_recording(settings, settings_path, |rs| rs.export_file_name = name);
@@ -533,7 +545,7 @@ fn recording_block(
         });
 
         ui.horizontal(|ui| {
-            ui.label(tr("recording-advanced-export-file-type-label"));
+            let type_label = ui.label(tr("recording-advanced-export-file-type-label"));
             let mut file_type = state.export_file_type.clone();
             egui::ComboBox::from_id_salt("humm-recording-advanced-export-type")
                 .selected_text(export_file_type_label(&file_type))
@@ -548,7 +560,9 @@ fn recording_block(
                         "csv".to_string(),
                         tr("recording-advanced-export-file-type-csv"),
                     );
-                });
+                })
+                .response
+                .labelled_by(type_label.id);
             if file_type != state.export_file_type {
                 state.export_file_type = file_type.clone();
                 persist_recording(settings, settings_path, |rs| {
@@ -558,10 +572,11 @@ fn recording_block(
         });
 
         ui.horizontal(|ui| {
-            ui.label(tr("recording-advanced-export-max-entries-label"));
+            let label = ui.label(tr("recording-advanced-export-max-entries-label"));
             let mut max_entries = state.export_max_entries;
             if ui
                 .add(egui::DragValue::new(&mut max_entries).range(0..=99))
+                .labelled_by(label.id)
                 .changed()
             {
                 state.export_max_entries = max_entries;
@@ -573,8 +588,10 @@ fn recording_block(
     });
 
     ui.horizontal(|ui| {
-        ui.label(tr("recording-advanced-upload-url-label"));
-        let resp = ui.text_edit_singleline(&mut state.upload_url);
+        let label = ui.label(tr("recording-advanced-upload-url-label"));
+        let resp = ui
+            .text_edit_singleline(&mut state.upload_url)
+            .labelled_by(label.id);
         if resp.changed() {
             let url = non_empty_trimmed(&state.upload_url);
             persist_recording(settings, settings_path, |rs| rs.upload_url = url);

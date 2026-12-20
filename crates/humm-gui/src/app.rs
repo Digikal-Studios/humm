@@ -1182,7 +1182,7 @@ impl HummApp {
                 .raw
                 .dropped_files
                 .iter()
-                .filter_map(|file| file.path.clone())
+                .map(|file| file.path().to_path_buf())
                 .collect()
         });
         if dropped.is_empty() {
@@ -4235,12 +4235,42 @@ fn smoke_viewer_segments() -> Vec<Segment> {
         .collect()
 }
 
+/// Restores the egui 0.35 table look after the 0.38 `TableStyle` change.
+///
+/// 0.38 stripes tables by default and draws lines, an outline, rounded
+/// corners, and padded cells. humm's task and editor tables already opt
+/// into stripes; this clears the new chrome and puts cell spacing back on
+/// the old `item_spacing` (8×3) so Buzz-facing layout stays the same.
+fn restore_pre_038_table_look(ctx: &egui::Context) {
+    ctx.all_styles_mut(|style| {
+        let table = &mut style.visuals.table;
+        table.outer_stroke = egui::Stroke::NONE;
+        table.corner_radius = egui::CornerRadius::ZERO;
+        table.header_stroke = egui::Stroke::NONE;
+        table.row_stroke = egui::Stroke::NONE;
+        table.column_stroke = egui::Stroke::NONE;
+        // 0.35 added item_spacing (8×3) around each cell. 0.38 cell_margin
+        // defaults to 4×2; keep the horizontal 8 and restore the vertical 3.
+        table.cell_margin = egui::Margin {
+            left: 4,
+            right: 4,
+            top: 1,
+            bottom: 2,
+        };
+    });
+}
+
 impl eframe::App for HummApp {
     /// eframe 0.35's per-frame entry point: `App::ui` (not the classic
     /// `App::update`), handed the root viewport's `egui::Ui` directly rather
     /// than a bare `&egui::Context` — `egui::Ui::ctx()` gets the `Context`
     /// back when something (like the event pump) needs to own a clone of it.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // `new_for_test` has no CreationContext, so the CJK fallback that
+        // `HummApp::new` installs never ran. kittest panics on a missing
+        // glyph; install the same fonts here so tests match production.
+        fonts::install(ui.ctx());
+        restore_pre_038_table_look(ui.ctx());
         if self.event_queue.is_none() {
             self.event_queue = Some(events::spawn_event_pump(
                 self.services.events.clone(),

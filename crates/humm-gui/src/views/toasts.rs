@@ -180,7 +180,7 @@ pub fn ui(
     let mut actions = Vec::new();
     let mut open_detail_ids = Vec::new();
 
-    egui::Area::new(egui::Id::new("humm-toast-stack"))
+    egui::Area::new(egui::Id::unique("humm-toast-stack"))
         .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
@@ -197,8 +197,8 @@ pub fn ui(
                     if clickable {
                         let response = ui.interact(
                             response.rect,
-                            ui.id().with(("humm-toast-click", toast.id)),
-                            egui::Sense::click(),
+                            ui.scope_id().with(("humm-toast-click", toast.id)),
+                            egui::Sense::CLICK,
                         );
                         if response.clicked() {
                             open_detail_ids.push(toast.id);
@@ -230,7 +230,7 @@ pub fn ui(
             .unwrap_or(false);
 
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("humm-toast-detail")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("humm-toast-detail")).show(ctx, |ui| {
             ui.heading(tr("toast-detail-title"));
             ui.label(&detail.full_message);
             ui.horizontal(|ui| {

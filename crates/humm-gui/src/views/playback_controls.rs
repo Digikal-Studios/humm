@@ -80,7 +80,9 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm) {
 /// The editable speed combo: a free-text field (committed on focus-out, the
 /// custom-URL-field precedent — carried ticket #3) plus a preset dropdown.
 fn speed_combo(ui: &mut egui::Ui, vm: &mut ViewerVm) {
-    let response = ui.add(egui::TextEdit::singleline(&mut vm.speed_text).desired_width(52.0));
+    let response = ui
+        .add(egui::TextEdit::singleline(&mut vm.speed_text).desired_width(52.0))
+        .accessible_name(tr("viewer-speed"));
     if response.lost_focus() {
         commit_speed_text(vm);
     }
@@ -93,7 +95,9 @@ fn speed_combo(ui: &mut egui::Ui, vm: &mut ViewerVm) {
                 ui.close();
             }
         }
-    });
+    })
+    .response
+    .accessible_name(tr("viewer-speed"));
 }
 
 /// Commits the free-text speed buffer (Buzz `on_speed_changed`): apply the

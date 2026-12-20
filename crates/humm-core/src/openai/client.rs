@@ -111,7 +111,7 @@ pub enum ApiFailure {
 /// client is always returned rather than propagating a panic up through
 /// task construction.
 pub(crate) fn build_client(timeout: Duration) -> reqwest::blocking::Client {
-    reqwest::blocking::Client::builder()
+    crate::http::blocking_client_builder()
         .timeout(timeout)
         .build()
         .unwrap_or_else(|e| {
@@ -119,10 +119,10 @@ pub(crate) fn build_client(timeout: Duration) -> reqwest::blocking::Client {
                 "failed to build an HTTP client with a {timeout:?} timeout ({e}); retrying \
                  once before falling back to an untimed client"
             );
-            reqwest::blocking::Client::builder()
+            crate::http::blocking_client_builder()
                 .timeout(timeout)
                 .build()
-                .unwrap_or_else(|_| reqwest::blocking::Client::new())
+                .unwrap_or_else(|_| crate::http::blocking_client())
         })
 }
 

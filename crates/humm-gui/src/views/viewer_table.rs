@@ -233,8 +233,8 @@ fn cell_display(row: &SegmentRow, col: EditCol) -> String {
 fn interactive_cell(ui: &mut egui::Ui, col: EditCol, text: String) -> egui::Response {
     ui.add(egui::Label::new(text).wrap().selectable(false));
     let rect = ui.max_rect();
-    let id = ui.id().with(col_salt(col));
-    ui.interact(rect, id, Sense::click())
+    let id = ui.scope_id().with(col_salt(col));
+    ui.interact(rect, id, Sense::CLICK)
 }
 
 /// A short, per-column-stable id-salt for the cell interact id.
@@ -301,8 +301,9 @@ fn render_timestamp_editor(ui: &mut egui::Ui, editor: &mut CellEditor) -> bool {
             || input.consume_key(Modifiers::NONE, Key::Tab)
     });
 
-    let response =
-        ui.add(egui::TextEdit::singleline(&mut editor.buffer).desired_width(f32::INFINITY));
+    let response = ui
+        .add(egui::TextEdit::singleline(&mut editor.buffer).desired_width(f32::INFINITY))
+        .accessible_name(column_header(editor.col));
     // Strip anything outside [0-9:.] (Buzz's `^[0-9:.]*$` validator).
     if response.changed() {
         editor
@@ -327,11 +328,13 @@ fn render_text_editor(ui: &mut egui::Ui, editor: &mut CellEditor) -> bool {
             || input.consume_key(Modifiers::NONE, Key::Tab)
             || input.consume_key(Modifiers::NONE, Key::Escape)
     });
-    let response = ui.add(
-        egui::TextEdit::multiline(&mut editor.buffer)
-            .desired_width(f32::INFINITY)
-            .desired_rows(3),
-    );
+    let response = ui
+        .add(
+            egui::TextEdit::multiline(&mut editor.buffer)
+                .desired_width(f32::INFINITY)
+                .desired_rows(3),
+        )
+        .accessible_name(column_header(editor.col));
     if editor.just_opened {
         response.request_focus();
         editor.just_opened = false;

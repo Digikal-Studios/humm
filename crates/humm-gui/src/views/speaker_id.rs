@@ -21,6 +21,7 @@ use crate::speaker_id::{SpeakerIdDeps, SpeakerIdStage, SpeakerIdVm};
 /// [`SpeakerIdVm::tick_sample_playback`]'s stop-at-10s check actually fires
 /// promptly rather than waiting for unrelated input.
 pub fn ui(ui: &mut egui::Ui, vm: &mut SpeakerIdVm, deps: &SpeakerIdDeps) {
+    crate::fonts::install(ui.ctx());
     // Derived from `ui.ctx()` (never taken as a separate parameter) — the
     // same convention `views::viewer::viewer_ui` uses, so `app.rs`'s
     // `egui::CentralPanel::default().show(ctx, |ui| { .. })` closure never
@@ -129,7 +130,13 @@ fn show_step2(ui: &mut egui::Ui, vm: &mut SpeakerIdVm, deps: &SpeakerIdDeps, ctx
             if let SpeakerIdStage::Ready(state) = &mut vm.stage {
                 for (idx, name) in state.names.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(name).desired_width(200.0));
+                        let speaker_name = if name.is_empty() {
+                            tr("speaker-id-play-sample")
+                        } else {
+                            name.clone()
+                        };
+                        ui.add(egui::TextEdit::singleline(name).desired_width(200.0))
+                            .accessible_name(speaker_name);
                         if ui.button(tr("speaker-id-play-sample")).clicked() {
                             play_idx = Some(idx);
                         }

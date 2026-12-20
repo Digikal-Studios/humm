@@ -81,7 +81,7 @@ pub fn validate_key(auth: &OpenAiAuth) -> ValidateOutcome {
 /// 2 should run.
 fn probe_custom_base(base: &str, api_key: &str) -> Option<ValidateOutcome> {
     let url = models_url(base);
-    let client = reqwest::blocking::Client::new();
+    let client = crate::http::blocking_client();
     let response = client
         .get(&url)
         .bearer_auth(api_key)
@@ -103,7 +103,7 @@ fn probe_custom_base(base: &str, api_key: &str) -> Option<ValidateOutcome> {
 /// Step 2: the real `models.list`-equivalent check (`:376-385`).
 fn check_models_endpoint(base: &str, api_key: &str) -> ValidateOutcome {
     let url = models_url(base);
-    let client = reqwest::blocking::Client::new();
+    let client = crate::http::blocking_client();
     let response = match client
         .get(&url)
         .bearer_auth(api_key)
