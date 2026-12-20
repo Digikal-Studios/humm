@@ -433,7 +433,7 @@ pub fn ui(
 
     if let Some(top) = header_top {
         let y = egui::Rangef::new(top, ui.min_rect().bottom());
-        crate::views::paint_pre_038_resize_lines(ui, &resize_line_xs, y);
+        crate::views::paint_pre_038_resize_lines(ui, &resize_line_xs, y, TABLE_ID_SALT);
     }
 }
 

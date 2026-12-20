@@ -126,15 +126,35 @@ pub(crate) fn paint_pre_038_row_gap_fills_on(
 /// 0.38 ties the resize-line width to the column gap, and it skips a fully
 /// transparent stroke. The gap stays 8 px; these lines sit in the middle of
 /// each gap, including after the last column, matching 0.35.
-pub(crate) fn paint_pre_038_resize_lines(ui: &egui::Ui, xs: &[f32], y: egui::Rangef) {
+///
+/// 0.35 moved the line to the pointer in the same frame as the drag and kept
+/// the active stroke for the whole drag. 0.38 stores the new width at the end
+/// of the frame, so the laid-out header edge lags. Follow the pointer while
+/// that column's resize handle is dragged.
+pub(crate) fn paint_pre_038_resize_lines(
+    ui: &egui::Ui,
+    xs: &[f32],
+    y: egui::Rangef,
+    table_id_salt: &str,
+) {
     let visuals = ui.visuals();
     let grab = ui.style().interaction.resize_grab_radius_side;
     let pointer = ui.input(|i| i.pointer.hover_pos());
     let dragging_something = ui.input(|i| i.pointer.any_down() || i.pointer.any_pressed());
-    let primary_down = ui.input(|i| i.pointer.primary_down());
-    for &x in xs {
-        let hovered = pointer.is_some_and(|pos| (pos.x - x).abs() <= grab && y.contains(pos.y));
-        let stroke = if hovered && primary_down {
+    let state_id = ui.scope_id().with(egui::IdSalt::new(table_id_salt));
+    for (i, &laid_out_x) in xs.iter().enumerate() {
+        let resize_id = state_id.with("resize_column").with(i);
+        let dragged = ui
+            .ctx()
+            .read_response(resize_id)
+            .is_some_and(|response| response.dragged());
+        let mut x = laid_out_x;
+        if dragged && let Some(pointer) = ui.ctx().pointer_latest_pos() {
+            x = pointer.x;
+        }
+        let hovered =
+            pointer.is_some_and(|pos| (pos.x - laid_out_x).abs() <= grab && y.contains(pos.y));
+        let stroke = if dragged {
             visuals.widgets.active.bg_stroke
         } else if hovered && !dragging_something {
             visuals.widgets.hovered.bg_stroke
