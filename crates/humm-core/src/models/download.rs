@@ -847,7 +847,10 @@ impl ModelDownloader {
             total,
         });
 
-        let (tx, rx) = std::sync::mpsc::channel();
+        // Bound the queue so a fast network cannot buffer the whole model in
+        // memory. A full channel blocks the reader, which stops socket reads
+        // and applies TCP backpressure. Dropping `rx` unblocks a waiting send.
+        let (tx, rx) = std::sync::mpsc::sync_channel(DOWNLOAD_CHUNK_QUEUE);
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
             loop {
@@ -902,6 +905,10 @@ impl ModelDownloader {
 /// bound is connect plus inactivity, not a cap on a large file's total
 /// transfer time.
 const DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Chunks the body reader may queue ahead of the file writer. Each chunk is
+/// at most 8 KiB, so the queue stays small while the writer catches up.
+const DOWNLOAD_CHUNK_QUEUE: usize = 8;
 
 fn download_client() -> reqwest::blocking::Client {
     loop {
