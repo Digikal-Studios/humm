@@ -881,7 +881,17 @@ fn emit_word_segments(
     remap: &VadRemap,
     sink: &mut dyn SegmentSink,
 ) -> Result<(), EngineError> {
-    let language = options.language.map(|l| l.code());
+    // Buzz uses the detected language when the task language is auto, and
+    // forces `en` for translate (`whisper_cpp.py`, `1e54022`).
+    let detected = crate::langdetect::map_lang_id(state.full_lang_id_from_state());
+    let language = if options.task == humm_core::domain::TaskKind::Translate {
+        Some("en")
+    } else {
+        options
+            .language
+            .map(|l| l.code())
+            .or_else(|| detected.map(|l| l.code()))
+    };
 
     for segment in state.as_iter() {
         let n_tokens = segment.n_tokens();

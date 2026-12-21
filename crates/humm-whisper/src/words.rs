@@ -36,7 +36,7 @@ pub struct TokenInfo {
 /// Languages whisper writes without spaces between words (scriptio continua);
 /// for these, word-level mode emits one [`Segment`] per character
 /// (`buzz/transcriber/whisper_cpp.py:244`).
-const NON_SPACE_LANGUAGES: [&str; 6] = ["zh", "ja", "th", "lo", "km", "my"];
+const NON_SPACE_LANGUAGES: [&str; 7] = ["zh", "yue", "ja", "th", "lo", "km", "my"];
 
 /// Groups one segment's `segment_tokens` into word (or per-character)
 /// [`Segment`]s.
@@ -403,5 +403,15 @@ mod tests {
             tok(&[0x96], 20, 30, 0.001),
         ];
         assert_eq!(group_words(&tokens, Some("zh")), vec![word("世", 0, 30)]);
+    }
+
+    #[test]
+    fn cantonese_uses_the_non_space_path() {
+        let tokens = [
+            tok(&[0xE4], 0, 10, 0.001),
+            tok(&[0xB8], 10, 20, 0.001),
+            tok(&[0x96], 20, 30, 0.001),
+        ];
+        assert_eq!(group_words(&tokens, Some("yue")), vec![word("世", 0, 30)]);
     }
 }

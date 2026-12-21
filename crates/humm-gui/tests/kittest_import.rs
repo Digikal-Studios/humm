@@ -11,16 +11,19 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, HarnessBuilder, kittest::Queryable};
-use humm_core::boundary::{EngineCaps, EngineOptions, Pcm, SegmentSink, TranscriptionEngine};
+use humm_core::boundary::{
+    EngineCaps, EngineOptions, Pcm, SegmentSink, SpeechIsolator, TranscriptionEngine,
+};
 use humm_core::cancel::CancelToken;
 use humm_core::domain::{
     Backend, DEFAULT_TEMPERATURE, ModelSize, ModelSpec, OutputFormat, TaskKind,
 };
-use humm_core::error::{CoreError, EngineError};
+use humm_core::error::{CoreError, EngineError, MediaError};
 use humm_core::secrets::{FailingSecretStore, MemorySecretStore, SecretKey, SecretStore};
 use humm_gui::app::HummApp;
 use humm_gui::i18n::tr;
@@ -93,6 +96,7 @@ fn test_services_with_secrets(
         translate: services::default_test_translate(),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     })
 }
 
@@ -222,6 +226,94 @@ fn extract_speech_checkbox_enabled_when_demucs_present() {
         checkbox.accesskit_node().toggled(),
         Some(egui::accesskit::Toggled::True),
         "Extract speech must still be checked on reopen (sticky prefs)"
+    );
+}
+
+struct RecordingIsolator {
+    called: Arc<AtomicBool>,
+}
+
+impl SpeechIsolator for RecordingIsolator {
+    fn isolate(&self, input: &Path, _cancel: &CancelToken) -> Result<PathBuf, MediaError> {
+        self.called.store(true, Ordering::SeqCst);
+        let stem = input
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "audio".to_string());
+        let out = input.with_file_name(format!("{stem}_speech.wav"));
+        std::fs::copy(input, &out).map_err(|err| MediaError::IsolationFailed {
+            detail: err.to_string(),
+        })?;
+        Ok(out)
+    }
+
+    fn available(&self) -> bool {
+        true
+    }
+}
+
+fn testdata_wav() -> PathBuf {
+    let dir = std::env::var_os("HUMM_BUZZ_TESTDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/buzz-src/testdata"));
+    dir.join("whisper-latvian.wav")
+}
+
+/// Extract-speech Run must actually call the isolator, not only persist
+/// the option flag.
+#[test]
+fn extract_speech_run_calls_the_isolator() {
+    let wav = testdata_wav();
+    assert!(wav.is_file(), "missing testdata: {}", wav.display());
+    let store = Arc::new(SqliteStore::open_in_memory().expect("open"));
+    let called = Arc::new(AtomicBool::new(false));
+    let capabilities = Capabilities {
+        demucs: true,
+        ..Capabilities::default()
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let input = dir.path().join("clip.wav");
+    std::fs::copy(&wav, &input).expect("copy wav");
+    let services = services::init_with(TestDeps {
+        store: Arc::clone(&store),
+        media_dir: dir.path().join("media"),
+        model_root: dir.path().join("models"),
+        settings: humm_core::settings::Settings::default(),
+        settings_path: dir.path().join("settings.toml"),
+        engines: Box::new(FakeSucceedingEngineFactory),
+        fetcher: None,
+        capabilities,
+        artifacts: None,
+        secrets: services::default_test_secrets(),
+        translate: services::default_test_translate(),
+        llm: None,
+        validate: services::default_test_validate(),
+        isolator: Some(Arc::new(RecordingIsolator {
+            called: Arc::clone(&called),
+        })),
+    });
+    let mut harness = HarnessBuilder::default()
+        .with_size(egui::Vec2::new(1000.0, 700.0))
+        .with_max_steps(32)
+        .build_eframe(move |_cc| HummApp::new_for_test(services));
+    harness.run();
+    harness
+        .state_mut()
+        .open_options_sheet_for_test(ImportRequest::Files(vec![input]));
+    harness.run();
+    harness.get_by_label("Extract speech").click();
+    harness.run();
+    harness.get_by_label("Run").click();
+    harness.run();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && !called.load(Ordering::SeqCst) {
+        harness.run();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        called.load(Ordering::SeqCst),
+        "Run with Extract speech must call SpeechIsolator::isolate"
     );
 }
 

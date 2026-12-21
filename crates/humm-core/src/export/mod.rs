@@ -78,11 +78,21 @@ pub fn write_txt(
     Ok(())
 }
 
+/// Cue text for SRT/VTT: strip, then drop blank lines (Buzz `write_output`,
+/// `1bf5058`). A blank line ends a subtitle cue, even in the middle of a
+/// segment.
+fn subtitle_cue_text(text: &str) -> String {
+    text.trim()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Writes segments as SubRip (`.srt`) subtitles.
 ///
-/// Ported from Buzz's `write_output` SRT branch (`file_transcriber.py:221-227`).
-/// Text is written raw (untrimmed) — Buzz strips segment text upstream at
-/// task completion, which humm's pipeline replicates (Task 7).
+/// Ported from Buzz's `write_output` SRT branch (`file_transcriber.py`).
+/// Blank lines inside a cue are dropped so a player does not split it.
 pub fn write_srt(segments: &[Segment], key: TextKey, w: &mut impl Write) -> std::io::Result<()> {
     for (i, segment) in segments.iter().enumerate() {
         writeln!(w, "{}", i + 1)?;
@@ -92,7 +102,7 @@ pub fn write_srt(segments: &[Segment], key: TextKey, w: &mut impl Write) -> std:
             to_timestamp(segment.start, ','),
             to_timestamp(segment.end, ',')
         )?;
-        writeln!(w, "{}", key.select(segment))?;
+        writeln!(w, "{}", subtitle_cue_text(key.select(segment)))?;
         writeln!(w)?;
     }
     Ok(())
@@ -100,9 +110,9 @@ pub fn write_srt(segments: &[Segment], key: TextKey, w: &mut impl Write) -> std:
 
 /// Writes segments as WebVTT (`.vtt`) subtitles.
 ///
-/// Ported from Buzz's `write_output` VTT branch (`file_transcriber.py:213-219`).
+/// Ported from Buzz's `write_output` VTT branch (`file_transcriber.py`).
 /// Always emits the `WEBVTT` header (followed by a blank line), even for
-/// zero segments. Text is written raw (untrimmed), like [`write_srt`].
+/// zero segments. Blank lines inside a cue are dropped, like [`write_srt`].
 pub fn write_vtt(segments: &[Segment], key: TextKey, w: &mut impl Write) -> std::io::Result<()> {
     writeln!(w, "WEBVTT")?;
     writeln!(w)?;
@@ -113,7 +123,7 @@ pub fn write_vtt(segments: &[Segment], key: TextKey, w: &mut impl Write) -> std:
             to_timestamp(segment.start, '.'),
             to_timestamp(segment.end, '.')
         )?;
-        writeln!(w, "{}", key.select(segment))?;
+        writeln!(w, "{}", subtitle_cue_text(key.select(segment)))?;
         writeln!(w)?;
     }
     Ok(())
@@ -432,7 +442,24 @@ mod tests {
     }
 
     #[test]
-    fn srt_writes_untrimmed_text_raw_while_txt_trims() {
+    fn srt_strips_and_drops_blank_lines() {
+        let segments = vec![Segment {
+            start: Millis(0),
+            end: Millis(100),
+            text: " hi \n\n there ".into(),
+            translation: String::new(),
+        }];
+
+        let mut srt = Vec::new();
+        write_srt(&segments, TextKey::Text, &mut srt).unwrap();
+        assert_eq!(
+            String::from_utf8(srt).unwrap(),
+            "1\n00:00:00,000 --> 00:00:00,100\nhi \n there\n\n"
+        );
+    }
+
+    #[test]
+    fn srt_writes_stripped_text_while_txt_trims() {
         let segments = vec![Segment {
             start: Millis(0),
             end: Millis(100),
@@ -444,7 +471,7 @@ mod tests {
         write_srt(&segments, TextKey::Text, &mut srt).unwrap();
         assert_eq!(
             String::from_utf8(srt).unwrap(),
-            "1\n00:00:00,000 --> 00:00:00,100\n hi \n\n"
+            "1\n00:00:00,000 --> 00:00:00,100\nhi\n\n"
         );
 
         let mut txt = Vec::new();

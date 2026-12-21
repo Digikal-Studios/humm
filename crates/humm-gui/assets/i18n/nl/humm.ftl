@@ -86,6 +86,7 @@ locale-name-de-de = Duits
 locale-name-es-es = Spaans
 locale-name-it-it = Italiaans
 locale-name-ja-jp = Japans
+locale-name-ko-kr = Koreaans
 locale-name-lv-lv = Lets
 locale-name-pl-pl = Pools
 locale-name-pt-br = Portugees (Brazilië)

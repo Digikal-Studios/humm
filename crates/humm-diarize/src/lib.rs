@@ -84,18 +84,10 @@
 //! Embedding/Clustering transitions with no underlying signal would be
 //! exactly the "cosmetic progress" the UX spec rules out.
 //!
-//! **Cancellation granularity, honestly:** `cancel` is checked immediately
-//! on entry, again right after model loading (before the heavy `run` call),
-//! and again right after `run` returns. `speakrs::OwnedDiarizationPipeline::run`
-//! exposes no mid-run hook, so a cancel that arrives *during* `run` is not
-//! observed until that call returns — it resolves at the call boundary, not
-//! mid-computation. The spike measured the whole pipeline at ~9.8s for the
-//! 37.19s two-speaker fixture on CPU (RTF ≈ 0.26); that number is this
-//! adapter's practical worst-case cancel-ack latency on comparable audio,
-//! and the Task 11 GUI designer should budget for it (the cancel-ack story
-//! for a multi-minute file is a fair question the GUI wiring, not this
-//! crate, must answer — e.g. surfacing "cancelling…" while `run` still
-//! finishes in the background).
+//! **Cancellation:** `cancel` is checked on entry and after model loading.
+//! `speakrs::OwnedDiarizationPipeline::run` has no mid-run hook, so `run`
+//! executes on a worker thread and the caller polls `cancel` every 50 ms.
+//! A cancel returns promptly; the worker finishes in the background.
 
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
@@ -189,11 +181,32 @@ impl Diarizer for OrtDiarizer {
             stage: DiarizeStage::Segmenting,
             fraction: None,
         });
-        let result = pipeline
-            .run(audio.samples())
-            .map_err(|e| DiarizeError::Failed {
-                detail: e.to_string(),
-            })?;
+        // `speakrs::run` has no mid-run hook. Run it on a worker and poll
+        // cancel so Identify can return promptly; the worker finishes in
+        // the background (ADR-024).
+        let samples = audio.samples().to_vec();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = pipeline.run(&samples).map_err(|e| e.to_string());
+            let _ = tx.send(outcome);
+        });
+        let result = loop {
+            if cancel.is_canceled() {
+                return Err(DiarizeError::Canceled);
+            }
+            match rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                Ok(Ok(result)) => break result,
+                Ok(Err(detail)) => {
+                    return Err(DiarizeError::Failed { detail });
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(DiarizeError::Failed {
+                        detail: "diarization worker exited without a result".to_string(),
+                    });
+                }
+            }
+        };
 
         if cancel.is_canceled() {
             return Err(DiarizeError::Canceled);

@@ -66,34 +66,23 @@ pub fn batch_system_prompt(user_prompt: &str, n: usize) -> String {
     )
 }
 
-/// The compiled marker regex, built once. Buzz: `re.split(r'\[(\d+)\]\s*',
-/// response)`. The `regex` crate's `\d` is Unicode-decimal-digit-aware by
-/// default (same character class as Python `re`'s `\d` on a `str` pattern),
-/// so the *split boundaries* this produces match Python's exactly, including
-/// for non-ASCII digit markers — see [`digits_to_u64`]'s doc comment for the
-/// one place that stops being true (converting the captured digits to a
-/// number).
-fn marker_regex() -> &'static Regex {
+/// Line-start markers (`^[ \t]*\[(\d+)\]`) and the fallback that splits on
+/// every `[digits]` (Buzz `_parse_batch_response`, `1a6b889`).
+fn line_marker_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\[(\d+)\]\s*").expect("marker regex is a static literal"))
+    RE.get_or_init(|| {
+        Regex::new(r"(?m)^[ \t]*\[(\d+)\]").expect("line marker regex is a static literal")
+    })
 }
 
-/// Reproduces Python's `re.split(r'\[(\d+)\]\s*', response)` with its single
-/// capturing group: an interleaved list of the literal text between matches
-/// and each match's captured digit run — e.g. for `"[1] a[2] b"` this
-/// returns `["", "1", "a", "2", "b"]` (matching CPython's own `re.split`
-/// exactly, verified against every fixture in this module's `tests`).
-///
-/// This list is always `1 + 2*N` elements long for `N` matches: a leading
-/// (possibly empty) piece of text before the first match, then one
-/// `(captured digits, following text)` pair per match, where "following
-/// text" runs up to the *next* match or, for the last match, to the end of
-/// the string. Critically, `re.split` always appends that final trailing
-/// piece even when a match ends exactly at the end of the input (an empty
-/// string, not nothing) — see [`parse_batch_response`]'s doc comment for why
-/// this matters.
-fn split_markers(response: &str) -> Vec<&str> {
-    let re = marker_regex();
+fn any_marker_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\[(\d+)\]").expect("marker regex is a static literal"))
+}
+
+/// Reproduces Python's `re.split(marker, response)` with one capturing
+/// group. `re.split` always appends a trailing piece after the last match.
+fn split_markers<'a>(response: &'a str, re: &Regex) -> Vec<&'a str> {
     let mut parts = Vec::new();
     let mut last_end = 0;
     for caps in re.captures_iter(response) {
@@ -109,6 +98,18 @@ fn split_markers(response: &str) -> Vec<&str> {
     }
     parts.push(&response[last_end..]);
     parts
+}
+
+fn translations_from_parts(parts: &[&str]) -> HashMap<u64, String> {
+    let mut translations: HashMap<u64, String> = HashMap::new();
+    let mut i = 1usize;
+    while i + 1 < parts.len() {
+        if let Some(num) = digits_to_u64(parts[i]) {
+            translations.insert(num, parts[i + 1].trim().to_string());
+        }
+        i += 2;
+    }
+    translations
 }
 
 /// Parses a run of decimal-digit characters (as matched by the marker
@@ -200,15 +201,13 @@ fn digits_to_u64(digits: &str) -> Option<u64> {
 /// place this is externally observable (last-occurrence-wins overwriting a
 /// real value with the bare marker's `""`).
 pub fn parse_batch_response(response: &str, expected: usize) -> Vec<String> {
-    let parts = split_markers(response);
-
-    let mut translations: HashMap<u64, String> = HashMap::new();
-    let mut i = 1usize;
-    while i + 1 < parts.len() {
-        if let Some(num) = digits_to_u64(parts[i]) {
-            translations.insert(num, parts[i + 1].trim().to_string());
-        }
-        i += 2;
+    // Split only on markers that start a line, so a reference like "[2]"
+    // inside a translation stays part of its text. Fall back to every
+    // marker if a slot is missing (Buzz `1a6b889`).
+    let mut translations = translations_from_parts(&split_markers(response, line_marker_regex()));
+    let complete = (1..=expected as u64).all(|i| translations.contains_key(&i));
+    if !complete {
+        translations = translations_from_parts(&split_markers(response, any_marker_regex()));
     }
 
     (1..=expected as u64)
@@ -787,11 +786,22 @@ mod tests {
             2,
             "expected exactly one result per enqueued item"
         );
+        let sources = [
+            (1, "Good morning, everyone."),
+            (2, "The weather is nice today."),
+        ];
         for (id, text) in seen {
             assert!(
                 !text.trim().is_empty(),
                 "real chat API returned an empty translation for id {id:?}"
             );
+            if let Some((_, source)) = sources.iter().find(|(sid, _)| id == Some(*sid)) {
+                assert_ne!(
+                    text.trim(),
+                    *source,
+                    "real chat API echoed the English source for id {id:?}"
+                );
+            }
         }
     }
 
@@ -913,6 +923,28 @@ mod tests {
     }
 
     #[test]
+    fn parse_inline_numeric_reference_stays_with_its_translation() {
+        assert_eq!(
+            parse_batch_response(
+                "[1] See [2] for details.\r\n  [2] Compare\nwith [1] and [12].",
+                2
+            ),
+            vec![
+                "See [2] for details.".to_string(),
+                "Compare\nwith [1] and [12].".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_compact_single_line_batch_falls_back() {
+        assert_eq!(
+            parse_batch_response("[1] Hello [2] World", 2),
+            vec!["Hello", "World"]
+        );
+    }
+
+    #[test]
     fn parse_empty_response_all_empty() {
         assert_eq!(parse_batch_response("", 2), vec!["", ""]);
     }
@@ -967,8 +999,8 @@ mod tests {
             // different reason -- so this test inspects `split_markers`
             // directly rather than relying on `parse_batch_response`'s
             // output alone to distinguish the two.
-            let parts = split_markers("[\u{0663}] text");
-            assert_eq!(parts, vec!["", "\u{0663}", "text"]);
+            let parts = split_markers("[\u{0663}] text", any_marker_regex());
+            assert_eq!(parts, vec!["", "\u{0663}", " text"]);
             assert!(digits_to_u64(parts[1]).is_none());
         }
     }

@@ -262,10 +262,8 @@ impl Services {
     /// taken for shutdown (`HummApp::on_exit`) — that only happens once, in
     /// the window between the app closing and the process actually exiting,
     /// during which nothing should still be calling this.
-    pub fn queue(&self) -> &QueueHandle {
-        self.queue
-            .as_ref()
-            .expect("Services::queue called after the queue was taken for shutdown")
+    pub fn queue(&self) -> Option<&QueueHandle> {
+        self.queue.as_ref()
     }
 }
 
@@ -711,6 +709,9 @@ pub struct TestDeps {
     /// a test exercising the Test button injects its own scripted
     /// `Arc::new(|_auth| ValidateOutcome::...)` here.
     pub validate: ValidateFn,
+    /// Speech isolator for extract-speech kittests. `None` keeps the
+    /// previous harness behavior (isolation never runs).
+    pub isolator: Option<Arc<dyn SpeechIsolator>>,
 }
 
 /// The default test secret store: a fresh, empty in-memory
@@ -792,7 +793,7 @@ pub fn init_with(deps: TestDeps) -> Services {
         // (Tasks 5-8 add the adapters + their own scripted-double kittests).
         // `None` keeps every task running exactly as before these fields
         // existed.
-        isolator: None,
+        isolator: deps.isolator,
         reducer: None,
         lang_detector: None,
         diarizer: None,
@@ -1003,6 +1004,7 @@ mod tests {
             translate: default_test_translate(),
             llm: None,
             validate: default_test_validate(),
+            isolator: None,
         }
     }
 
@@ -1018,9 +1020,11 @@ mod tests {
             options: humm_core::domain::TranscriptionOptions::default(),
             output: humm_core::domain::OutputSpec::default(),
         };
-        services
-            .queue()
-            .enqueue(id, spec, humm_core::domain::Source::FileImport);
+        services.queue().expect("queue present").enqueue(
+            id,
+            spec,
+            humm_core::domain::Source::FileImport,
+        );
 
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut saw_queued = false;

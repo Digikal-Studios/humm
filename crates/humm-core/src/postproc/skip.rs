@@ -43,6 +43,20 @@ pub fn check(
     store: &dyn TaskStore,
     source_url: Option<&str>,
 ) -> Option<Vec<Segment>> {
+    check_with_template(settings, input_path, output_dir, store, source_url, None)
+}
+
+/// Like [`check`], but result-file search also accepts the export-template
+/// name Buzz builds from `export_template` (or
+/// [`crate::export::DEFAULT_EXPORT_TEMPLATE`] when that is `None`).
+pub fn check_with_template(
+    settings: &SkipSettings,
+    input_path: &Path,
+    output_dir: Option<&Path>,
+    store: &dyn TaskStore,
+    source_url: Option<&str>,
+    export_template: Option<&str>,
+) -> Option<Vec<Segment>> {
     // A URL download is `source.<ext>`. That name matches unrelated files, so
     // only the stored URL identifies it (Buzz `bc2882b`). Result-file search
     // is not used for a URL.
@@ -54,7 +68,7 @@ pub fn check(
     }
 
     if settings.check_result_files
-        && let Some(segments) = find_result_file_segments(input_path, output_dir)
+        && let Some(segments) = find_result_file_segments(input_path, output_dir, export_template)
     {
         log::info!(
             "skip_already_transcribed: found existing result file for {}",
@@ -108,19 +122,24 @@ pub(super) fn stem_for(path: &Path) -> String {
 
 /// Searches `input_path`'s parent directory, then `output_dir` (if any), in
 /// that order — per directory, [`SEARCH_FORMATS`] in order — for a result
-/// file whose name starts with the sanitized stem and ends with `.{format}`.
+/// file whose name is the sanitized stem or the export-template name.
 ///
 /// The stem is [`stem_for`] passed through
 /// [`crate::export::safe_filename_component`], because export writes that
 /// form (`what?` becomes `what_`). Buzz does the same in
-/// `_find_result_file_segments` (`plugin.py`, `053b388`) and then
-/// `glob.escape`s it. This search reads the directory and uses
-/// [`str::starts_with`], so `[` and `]` stay literal characters. The
-/// prefix-overmatch quirk is preserved: stem `"audio"` also matches
-/// `audio2.srt`. Returns the first candidate (directory entries visited in
-/// sorted order, for determinism) that parses to at least one segment.
-fn find_result_file_segments(input_path: &Path, output_dir: Option<&Path>) -> Option<Vec<Segment>> {
+/// `_find_result_file_segments` and then matches only the stem itself or
+/// the name the export template gives it (`plugin.py`, Buzz `0556d17`).
+/// A bare prefix would match `episode10.srt` when looking for `episode1`.
+/// `[` and `]` stay literal characters. Returns the first candidate
+/// (directory entries visited in sorted order, for determinism) that
+/// parses to at least one segment.
+fn find_result_file_segments(
+    input_path: &Path,
+    output_dir: Option<&Path>,
+    export_template: Option<&str>,
+) -> Option<Vec<Segment>> {
     let stem = crate::export::safe_filename_component(&stem_for(input_path));
+    let template = export_template.unwrap_or(crate::export::DEFAULT_EXPORT_TEMPLATE);
 
     let mut search_dirs: Vec<PathBuf> = Vec::new();
     if let Some(parent) = input_path.parent() {
@@ -135,7 +154,7 @@ fn find_result_file_segments(input_path: &Path, output_dir: Option<&Path>) -> Op
             continue;
         }
         for format in SEARCH_FORMATS {
-            for candidate in candidates(dir, &stem, format) {
+            for candidate in candidates(dir, &stem, format, template) {
                 if let Some(segments) = parse_result_file(&candidate, format) {
                     return Some(segments);
                 }
@@ -145,30 +164,72 @@ fn find_result_file_segments(input_path: &Path, output_dir: Option<&Path>) -> Op
     None
 }
 
-/// Every file directly inside `dir` whose name starts with `stem` and ends
-/// with `.{format}`, in sorted order. An unreadable `dir` yields no
-/// candidates (the `dir.is_dir()` guard in [`find_result_file_segments`]
-/// already filters the common case; this is the belt-and-braces fallback
-/// for a race — removed between the check and the read).
-fn candidates(dir: &Path, stem: &str, format: OutputFormat) -> Vec<PathBuf> {
-    let suffix = format!(".{}", format.as_str());
+/// True when `base` is the export-template name for `stem`. Buzz
+/// `_export_name_pattern` glob-escapes the stem, then replaces every other
+/// `{{ name }}` with `*`. Building a regex keeps `*` / `[` / `?` in the
+/// stem literal.
+fn template_matches(stem: &str, template: &str, base: &str) -> bool {
+    if !template.contains("{{ input_file_name }}") {
+        return false;
+    }
+    static PLACEHOLDER: OnceLock<Regex> = OnceLock::new();
+    let re = PLACEHOLDER.get_or_init(|| {
+        Regex::new(r"\{\{ (\w+) \}\}")
+            .expect("export template placeholder regex is a static literal")
+    });
+    let mut regex = String::from("^");
+    let mut last = 0;
+    for caps in re.captures_iter(template) {
+        let whole = caps.get(0).expect("placeholder match");
+        regex.push_str(&regex::escape(&template[last..whole.start()]));
+        if &caps[1] == "input_file_name" {
+            regex.push_str(&regex::escape(stem));
+        } else {
+            regex.push_str(".*");
+        }
+        last = whole.end();
+    }
+    regex.push_str(&regex::escape(&template[last..]));
+    regex.push('$');
+    Regex::new(&regex).is_ok_and(|compiled| compiled.is_match(base))
+}
+
+/// Every file directly inside `dir` whose name is the stem or the export
+/// template name plus `.{format}`, in sorted order. An unreadable `dir`
+/// yields no candidates (the `dir.is_dir()` guard in
+/// [`find_result_file_segments`] already filters the common case; this is
+/// the belt-and-braces fallback for a race — removed between the check and
+/// the read).
+fn candidates(dir: &Path, stem: &str, format: OutputFormat, template: &str) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut matches: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file())
-        .filter(|path| {
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            name.starts_with(stem) && name.ends_with(&suffix)
-        })
-        .collect();
-    matches.sort();
-    matches
+    let mut stem_matches = Vec::new();
+    let mut templated = Vec::new();
+    for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
+        if !path.is_file() {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let suffix = format!(".{}", format.as_str());
+        let Some(base) = name.strip_suffix(&suffix) else {
+            continue;
+        };
+        if base == stem {
+            stem_matches.push(path);
+        } else if template_matches(stem, template, base) {
+            templated.push(path);
+        }
+    }
+    // Buzz tries the bare stem before the export-template name
+    // (`plugin.py` patterns order).
+    stem_matches.sort();
+    templated.sort();
+    stem_matches.extend(templated);
+    stem_matches
 }
 
 /// Parses one candidate result file, returning `None` (no hit — the caller
@@ -308,14 +369,8 @@ fn parse_vtt(text: &str) -> Vec<Segment> {
     segments
 }
 
-/// `h:m:s.frac` → milliseconds, Buzz's `_ts_to_ms` (`plugin.py:155-158`):
-/// `int((h*3600 + m*60 + s) * 1000)`. Truncates toward zero rather than
-/// rounding — Python's `int()` on a float truncates; `as i64` does the same
-/// for the non-negative values every real timestamp produces, and the same
-/// operation order (`h*3600.0 + m*60.0` is an exact integer sum in `f64`
-/// for any realistic timestamp, then `+ s`, then `* 1000.0`) reproduces
-/// Python's float arithmetic bit-for-bit, so the truncation lands on the
-/// same value.
+/// `h:m:s.frac` → milliseconds, Buzz's `_ts_to_ms`:
+/// `round((h*3600 + m*60 + s) * 1000)`. Python `round` is half-to-even.
 fn ts_to_ms(ts: &str) -> Option<i64> {
     let mut parts = ts.split(':');
     let h: f64 = parts.next()?.parse().ok()?;
@@ -324,7 +379,9 @@ fn ts_to_ms(ts: &str) -> Option<i64> {
     if parts.next().is_some() {
         return None;
     }
-    Some(((h * 3600.0 + m * 60.0 + s) * 1000.0) as i64)
+    Some(crate::resize::round_half_even(
+        (h * 3600.0 + m * 60.0 + s) * 1000.0,
+    ))
 }
 
 /// The store-backed check ([`SkipSettings::check_database`],
@@ -550,7 +607,7 @@ mod tests {
         std::fs::write(tmp.path().join("what_.txt"), "sanitized hit").expect("write txt");
 
         let segments =
-            find_result_file_segments(&input, None).expect("a result file should be found");
+            find_result_file_segments(&input, None, None).expect("a result file should be found");
         assert_eq!(segments, vec![seg(0, 0, "sanitized hit")]);
     }
 
@@ -563,18 +620,74 @@ mod tests {
         std::fs::write(tmp.path().join("clip2.txt"), "character class").expect("write other");
 
         let segments =
-            find_result_file_segments(&input, None).expect("a result file should be found");
+            find_result_file_segments(&input, None, None).expect("a result file should be found");
         assert_eq!(segments, vec![seg(0, 0, "bracket hit")]);
     }
 
-    // -- glob prefix-overmatch quirk --------------------------------------
+    // -- stem / export-template matching (Buzz `0556d17`) -----------------
 
     #[test]
-    fn glob_prefix_quirk_matches_longer_stems() {
+    fn stem_does_not_match_a_longer_stem() {
         let tmp = TempDir::new().expect("tempdir");
         std::fs::write(tmp.path().join("audio2.srt"), "not real srt").expect("write");
-        let found = candidates(tmp.path(), "audio", OutputFormat::Srt);
-        assert_eq!(found, vec![tmp.path().join("audio2.srt")]);
+        let found = candidates(
+            tmp.path(),
+            "audio",
+            OutputFormat::Srt,
+            crate::export::DEFAULT_EXPORT_TEMPLATE,
+        );
+        assert!(
+            found.is_empty(),
+            "audio must not match audio2.srt: {found:?}"
+        );
+    }
+
+    #[test]
+    fn default_export_template_name_matches() {
+        let tmp = TempDir::new().expect("tempdir");
+        let templated = tmp.path().join("audio (transcribed on 2026-01-01).srt");
+        std::fs::write(&templated, "1\n00:00:00,000 --> 00:00:01,000\nhit\n").expect("write");
+        let found = candidates(
+            tmp.path(),
+            "audio",
+            OutputFormat::Srt,
+            crate::export::DEFAULT_EXPORT_TEMPLATE,
+        );
+        assert_eq!(found, vec![templated]);
+    }
+
+    #[test]
+    fn bare_stem_is_tried_before_the_export_template_name() {
+        let tmp = TempDir::new().expect("tempdir");
+        let input = tmp.path().join("episode1.mp3");
+        std::fs::write(&input, b"fake media").expect("write input");
+        std::fs::write(tmp.path().join("episode1.txt"), "stem hit").expect("write stem");
+        std::fs::write(
+            tmp.path().join("episode1 (transcribed on 2026-01-01).txt"),
+            "template hit",
+        )
+        .expect("write template");
+        let segments =
+            find_result_file_segments(&input, None, Some(crate::export::DEFAULT_EXPORT_TEMPLATE))
+                .expect("a result file should be found");
+        assert_eq!(segments, vec![seg(0, 0, "stem hit")]);
+    }
+
+    #[test]
+    fn star_in_stem_is_literal_in_template_match() {
+        // `*` is not a legal Windows filename character, so this checks the
+        // matcher directly rather than writing `foo*bar` to disk.
+        let template = crate::export::DEFAULT_EXPORT_TEMPLATE;
+        assert!(template_matches(
+            "foo*bar",
+            template,
+            "foo*bar (transcribed on 2026-01-01)"
+        ));
+        assert!(!template_matches(
+            "foo*bar",
+            template,
+            "fooXbar (transcribed on 2026-01-01)"
+        ));
     }
 
     // -- format order: TXT before SRT before VTT --------------------------
@@ -592,7 +705,7 @@ mod tests {
         .expect("write srt");
 
         let segments =
-            find_result_file_segments(&input, None).expect("a result file should be found");
+            find_result_file_segments(&input, None, None).expect("a result file should be found");
         assert_eq!(segments, vec![seg(0, 0, "txt wins")]);
     }
 
@@ -607,7 +720,7 @@ mod tests {
         std::fs::write(parent.path().join("clip.txt"), "parent hit").expect("write parent txt");
         std::fs::write(out.path().join("clip.txt"), "output hit").expect("write output txt");
 
-        let segments = find_result_file_segments(&input, Some(out.path()))
+        let segments = find_result_file_segments(&input, Some(out.path()), None)
             .expect("a result file should be found");
         assert_eq!(segments, vec![seg(0, 0, "parent hit")]);
     }
@@ -620,7 +733,7 @@ mod tests {
         std::fs::write(&input, b"fake media").expect("write input");
         std::fs::write(out.path().join("clip.txt"), "output hit").expect("write output txt");
 
-        let segments = find_result_file_segments(&input, Some(out.path()))
+        let segments = find_result_file_segments(&input, Some(out.path()), None)
             .expect("a result file should be found");
         assert_eq!(segments, vec![seg(0, 0, "output hit")]);
     }
@@ -697,15 +810,15 @@ mod tests {
     }
 
     #[test]
-    fn ts_to_ms_truncates_fractional_milliseconds_toward_zero() {
+    fn ts_to_ms_rounds_fractional_milliseconds() {
         // 61.999s -> 61999ms exactly.
         assert_eq!(ts_to_ms("00:01:01.999"), Some(61_999));
     }
 
     #[test]
-    fn ts_to_ms_truncation_pinned_for_near_integer_fraction() {
-        // 1.9995s * 1000 = 1999.5(00...)ms; int() truncates to 1999, not 2000.
-        assert_eq!(ts_to_ms("00:00:01.9995"), Some(1999));
+    fn ts_to_ms_rounds_near_integer_fraction() {
+        // 1.9995s * 1000 = 1999.5ms; Buzz rounds half-to-even to 2000.
+        assert_eq!(ts_to_ms("00:00:01.9995"), Some(2000));
     }
 
     // -- disabled-flag gates ------------------------------------------------

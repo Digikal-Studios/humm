@@ -124,6 +124,7 @@ fn test_services(store: Arc<SqliteStore>, engines: Box<dyn EngineFactory>, dir: 
         translate: services::default_test_translate(),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     })
 }
 
@@ -191,7 +192,7 @@ fn toolbar_cancel_and_clear_disabled_with_nothing_selected() {
 }
 
 #[test]
-fn toolbar_cancel_enabled_and_clear_disabled_for_a_queued_selection() {
+fn toolbar_cancel_enabled_and_clear_enabled_for_a_queued_selection() {
     let store = Arc::new(SqliteStore::open_in_memory().expect("open"));
     let id = TranscriptionId::new();
     store
@@ -214,8 +215,8 @@ fn toolbar_cancel_enabled_and_clear_disabled_for_a_queued_selection() {
         "Cancel should be enabled for a queued row"
     );
     assert!(
-        clear.accesskit_node().is_disabled(),
-        "Clear should stay disabled for a queued row"
+        !clear.accesskit_node().is_disabled(),
+        "Clear should be enabled for a queued row"
     );
 }
 
@@ -250,7 +251,7 @@ fn toolbar_clear_enabled_and_cancel_disabled_for_a_completed_selection() {
 }
 
 #[test]
-fn toolbar_both_disabled_for_a_mixed_selection() {
+fn toolbar_cancel_disabled_and_clear_enabled_for_a_mixed_selection() {
     let store = Arc::new(SqliteStore::open_in_memory().expect("open"));
     let queued_id = TranscriptionId::new();
     store
@@ -288,8 +289,8 @@ fn toolbar_both_disabled_for_a_mixed_selection() {
         "mixed selection disables Cancel"
     );
     assert!(
-        clear.accesskit_node().is_disabled(),
-        "mixed selection disables Clear"
+        !clear.accesskit_node().is_disabled(),
+        "mixed selection still enables Clear"
     );
 }
 

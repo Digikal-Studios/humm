@@ -9,15 +9,15 @@
 //! check_sorted=False)` arguments, the merge pipeline reduces to:
 //!
 //! 1. **[`words_from_segments`]** — each DB segment becomes one stable-ts
-//!    *word* (`text + separator`, timings as *fake-seconds* = `ms / 100.0`);
+//!    *word* (`text + separator`, timings as seconds = `ms / 1000.0`);
 //!    words are grouped into sentence segments at every `SENTENCE_END` match
 //!    (`.*[.!?。！？]`), trailing words forming a final group. (This is the
 //!    `WhisperResult`-equivalent; `remove_no_word_segments` is a no-op since
 //!    every group has ≥ 1 word.)
 //! 2. **[`parse_rules`]** → **[`apply`]** — run the mg/sp/sl operations in
 //!    order, mutating the segment list exactly as stable-ts does.
-//! 3. Emit each output segment as `int(start * 100) .. int(end * 100)` ms
-//!    (truncation toward zero) with `translation` dropped.
+//! 3. Emit each output segment as `round(start * 1000) .. round(end * 1000)` ms
+//!    with `translation` dropped.
 //!
 //! [`regroup_segments`] performs all three; [`default_algo`] builds Buzz's
 //! resizer regroup string and [`algo_from_env_or`] applies the
@@ -25,9 +25,8 @@
 //!
 //! # Source-trace notes (behaviors the spec/brief didn't fully capture)
 //!
-//! - **Fake-seconds truncation is lossy.** `int((ms/100.0)*100)` differs from
-//!   `ms` for ~6.5 % of ms values (e.g. `29 → 0.29 → 28.999… → 28`). This is a
-//!   genuine Buzz behavior and is reproduced bit-for-bit ([`words::fake_to_ms`]).
+//! - **Merge times are real seconds.** Buzz feeds `start_time / 1000`
+//!   (`c6c0a69`) and writes `round(segment.start * 1000)` (`4706c10`).
 //! - **`round(x, 3)` on word load is an identity** for the 2-decimal
 //!   fake-seconds Buzz feeds (verified over all reachable ms), and word timings
 //!   are never arithmetic-combined by mg/sp/sl, so it is not reproduced.
@@ -62,7 +61,7 @@ use words::fake_to_ms;
 
 /// Full Buzz merge pipeline: sentence-group `segments` into a
 /// `WhisperResult`-equivalent, run the `algo` regroup operations, and emit
-/// domain [`Segment`]s (ms via `int(x*100)` truncation, `translation` dropped).
+/// domain [`Segment`]s (ms via `round(x*100)`, `translation` dropped).
 ///
 /// Errors only from [`parse_rules`] (unsupported op / bad args); the algorithm
 /// itself is infallible. An empty `algo` returns the sentence groups unchanged.

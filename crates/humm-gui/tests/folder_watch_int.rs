@@ -116,6 +116,7 @@ fn test_services_with_engine(
         translate: services::default_test_translate(),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     })
 }
 

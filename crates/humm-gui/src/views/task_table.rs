@@ -457,15 +457,24 @@ pub fn ui(
                 actions.push(TableAction::OpenSelected);
             }
             response.context_menu(|ui| {
+                // Qt selects an unselected row on right-click; keep a
+                // multi-selection when the clicked row is already selected.
+                if !vm.selection().contains(&row_id) {
+                    vm.select_only(row_id);
+                }
                 if row_status == Status::Failed && ui.button(tr("table-menu-show-error")).clicked()
                 {
                     actions.push(TableAction::ShowError(row_id));
                     ui.close();
                 }
-                if matches!(
-                    row_status,
-                    Status::Failed | Status::Canceled | Status::Skipped
-                ) {
+                let restartable = vm.sorted_rows().iter().any(|candidate| {
+                    vm.selection().contains(&candidate.id)
+                        && matches!(
+                            candidate.status,
+                            Status::Failed | Status::Canceled | Status::Skipped
+                        )
+                });
+                if restartable {
                     if ui.button(tr("table-menu-restart")).clicked() {
                         actions.push(TableAction::Retry(row_id));
                         ui.close();

@@ -19,13 +19,13 @@ brew install openblas libomp                             # macOS build AND RUNTI
 cargo fmt --check                                        # formatting gate
 cargo clippy --workspace --all-targets -- -D warnings    # lint gate
 cargo test --workspace                                   # unit + integration + snapshot
-cargo test -p humm-media -- --ignored                    # contract tests (need ffmpeg/yt-dlp)
+cargo test -p humm-media -- --ignored                    # contract tests (ffmpeg/yt-dlp; demucs needs HUMM_DEMUCS_CONTRACT=1)
 cargo bench                                              # criterion suite (decode/resample/e2e/export)
 cargo run -p humm-cli -- add <file> --srt                # CLI smoke
 cargo run -p humm-gui                                    # GUI
 ```
 
-Adapter contract tests that need a heavier external are double-gated (`#[ignore]` **and** an env flag), so the line above stays runnable with only ffmpeg/yt-dlp installed: `HUMM_DEMUCS_CONTRACT=1` (real demucs, F-027), `HUMM_DFN_CONTRACT=1` (`-p humm-dfn`, F-112), `HUMM_DIARIZE_CONTRACT=1` (`-p humm-diarize`, downloads ~60 MB of models on first run, F-087), `HUMM_LLM_TEST_BASE`/`_KEY`/`_MODEL` (a real OpenAI-compatible chat endpoint, F-031/F-111).
+Adapter contract tests that need a heavier external are double-gated (`#[ignore]` **and** an env flag). The demucs contract fails if it is invoked without `HUMM_DEMUCS_CONTRACT=1`, so a green `--ignored` run cannot be mistaken for F-027 isolation. `HUMM_DFN_CONTRACT=1` (`-p humm-dfn`, F-112), `HUMM_DIARIZE_CONTRACT=1` (`-p humm-diarize`, downloads ~60 MB of models on first run, F-087), `HUMM_LLM_TEST_BASE`/`_KEY`/`_MODEL` (a real OpenAI-compatible chat endpoint, F-031/F-111).
 
 Every commit must pass the first three. Commit at coherent boundaries; messages reference milestone + feature IDs (e.g. `M4: segment editor overlap clamping (F-081)`).
 

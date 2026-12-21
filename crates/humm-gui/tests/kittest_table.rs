@@ -110,6 +110,7 @@ fn test_services(store: Arc<SqliteStore>, dir: &Path) -> Services {
         translate: services::default_test_translate(),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     })
 }
 

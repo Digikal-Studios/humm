@@ -18,7 +18,7 @@ const CRATE_SHA256: &str = "6986c0fe081241d391f09b9a071fbcbb59720c3563628c3c8290
 
 /// Bump if [`COREML_INIT_WITH_GPU_GATE`] changes, so a stale OUT_DIR cmake
 /// tree is rebuilt. The stamp also includes the crate digest.
-const PATCH_ID: &str = "skip-coreml-when-use-gpu-false-v1";
+const PATCH_ID: &str = "skip-coreml-when-use-gpu-false-v1+n-dims-guard-v1";
 
 /// The ungated CoreML block in whisper.cpp 1.8.3 `whisper_init_state`.
 const COREML_INIT_UNCONDITIONAL: &str = r#"#ifdef WHISPER_USE_COREML
@@ -141,8 +141,122 @@ fn patch_whisper_cpp(path: &Path) {
         );
     }
     let patched = original.replacen(COREML_INIT_UNCONDITIONAL, COREML_INIT_WITH_GPU_GATE, 1);
+    let patched = patch_n_dims_guards(&patched, path);
     fs::write(path, patched)
         .unwrap_or_else(|err| panic!("write patched {}: {err}", path.display()));
+}
+
+/// whisper.cpp 1.8.3 reads `n_dims` and writes `ne[i]` with no range check.
+/// A crafted model can overflow the 4-slot `ne` array. Valid models use
+/// `0 <= n_dims <= 4`, so this guard does not change their load path.
+/// Upstream added the same check in `df1547b`.
+fn patch_n_dims_guards(source: &str, path: &Path) -> String {
+    const MODEL_OLD: &str = r#"            if (loader->eof(loader->context)) {
+                break;
+            }
+
+            int32_t nelements = 1;
+            int32_t ne[4] = { 1, 1, 1, 1 };
+            for (int i = 0; i < n_dims; ++i) {
+                read_safe(loader, ne[i]);
+                nelements *= ne[i];
+            }
+
+            std::string name;
+            std::vector<char> tmp(length); // create a buffer
+            loader->read(loader->context, &tmp[0], tmp.size()); // read to buffer
+            name.assign(&tmp[0], tmp.size());
+
+            if (model.tensors.find(name) == model.tensors.end()) {
+                WHISPER_LOG_ERROR("%s: unknown tensor '%s' in model file\n", __func__, name.data());
+                return false;
+            }"#;
+    const MODEL_NEW: &str = r#"            if (loader->eof(loader->context)) {
+                break;
+            }
+
+            if (n_dims < 0 || n_dims > 4) {
+                WHISPER_LOG_ERROR("%s: invalid n_dims %d in model file (expected 0 <= n_dims <= 4)\n", __func__, n_dims);
+                return false;
+            }
+
+            int32_t nelements = 1;
+            int32_t ne[4] = { 1, 1, 1, 1 };
+            for (int i = 0; i < n_dims; ++i) {
+                read_safe(loader, ne[i]);
+                nelements *= ne[i];
+            }
+
+            std::string name;
+            std::vector<char> tmp(length); // create a buffer
+            loader->read(loader->context, &tmp[0], tmp.size()); // read to buffer
+            name.assign(&tmp[0], tmp.size());
+
+            if (model.tensors.find(name) == model.tensors.end()) {
+                WHISPER_LOG_ERROR("%s: unknown tensor '%s' in model file\n", __func__, name.data());
+                return false;
+            }"#;
+    const VAD_OLD: &str = r#"            if (loader->eof(loader->context)) {
+                break;
+            }
+
+            int32_t nelements = 1;
+            int32_t ne[4] = { 1, 1, 1, 1 };
+            for (int i = 0; i < n_dims; ++i) {
+                read_safe(loader, ne[i]);
+                nelements *= ne[i];
+            }
+
+            std::string name;
+            std::vector<char> tmp(length);
+            loader->read(loader->context, &tmp[0], tmp.size());
+            name.assign(&tmp[0], tmp.size());
+
+            if (model.tensors.find(name) == model.tensors.end()) {
+                WHISPER_LOG_ERROR("%s: unknown tensor '%s' in model file\n", __func__, name.data());
+                return nullptr;
+            }"#;
+    const VAD_NEW: &str = r#"            if (loader->eof(loader->context)) {
+                break;
+            }
+
+            if (n_dims < 0 || n_dims > 4) {
+                WHISPER_LOG_ERROR("%s: invalid n_dims %d in model file (expected 0 <= n_dims <= 4)\n", __func__, n_dims);
+                return nullptr;
+            }
+
+            int32_t nelements = 1;
+            int32_t ne[4] = { 1, 1, 1, 1 };
+            for (int i = 0; i < n_dims; ++i) {
+                read_safe(loader, ne[i]);
+                nelements *= ne[i];
+            }
+
+            std::string name;
+            std::vector<char> tmp(length);
+            loader->read(loader->context, &tmp[0], tmp.size());
+            name.assign(&tmp[0], tmp.size());
+
+            if (model.tensors.find(name) == model.tensors.end()) {
+                WHISPER_LOG_ERROR("%s: unknown tensor '%s' in model file\n", __func__, name.data());
+                return nullptr;
+            }"#;
+
+    let mut patched = source.to_string();
+    for (old, new, label) in [
+        (MODEL_OLD, MODEL_NEW, "model"),
+        (VAD_OLD, VAD_NEW, "VAD"),
+    ] {
+        let matches = patched.matches(old).count();
+        if matches != 1 {
+            panic!(
+                "expected exactly one {label} n_dims load loop in {}, found {matches}",
+                path.display()
+            );
+        }
+        patched = patched.replacen(old, new, 1);
+    }
+    patched
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

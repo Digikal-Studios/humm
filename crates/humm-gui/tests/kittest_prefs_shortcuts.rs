@@ -448,6 +448,7 @@ fn startup_reads_shortcut_overrides_from_settings() {
         translate: services::default_test_translate(),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     });
 
     let app = HummApp::new_for_test(services);

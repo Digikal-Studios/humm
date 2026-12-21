@@ -90,6 +90,7 @@ locale-name-de-de = Vācu
 locale-name-es-es = Spāņu
 locale-name-it-it = Itāļu
 locale-name-ja-jp = Japāņu
+locale-name-ko-kr = Korejiešu
 locale-name-lv-lv = Latviešu
 locale-name-pl-pl = Poļu
 locale-name-pt-br = Portugāļu (Brazīlijas)

@@ -201,7 +201,7 @@ Accepted work is implemented on `audit/architecture-review` (P-001, P-002, P-004
 | `RUSTSEC-2026-0257` `webbrowser` 1.2.1 | humm opens the release page, logs, and model dir with the `open` crate. No `webbrowser::open` call |
 | Unmaintained advisories (`paste`, `ttf-parser`, `anymap2`, `zvariant`, `zbus_names`, `zvariant_derive`) and unsound `memmap2` 0.5.10 / `event-listener` 5.4.1 | No demonstrated humm call into the vulnerable behavior. Not a license to upgrade those stacks |
 | Caret-requirement advisories that failed a first parse (`ordered-float` 5.3.0, `nix` 0.31.3, `rand_core` 0.6.4 and 0.10.1, `string-interner` 0.14.0, `enum-map` 2.7.3, older `quinn` / `quinn-proto`) | Re-read: each resolved version matches a patched or unaffected range |
-| Skip-already-transcribed square brackets (Buzz `053b388ae2`) | humm matches by literal prefix (`skip.rs` `candidates`), which is the safe effect of `glob.escape`. Not the glob bug |
+| Skip-already-transcribed square brackets (Buzz `053b388ae2`) | humm matches the sanitized stem or the export-template name. Brackets stay literal. |
 | URL-before-isolation order (Buzz `23d848b0b6`) | Already the humm queue order |
 | ADR-013 title (“one tokio runtime”) | Stale relative to `ARCHITECTURE.md`, which records that no tokio runtime was adopted. Transitive `tokio` remains. Doc drift only |
 | Whole-file playback memory | Accepted in ADR-019. Not re-measured here |

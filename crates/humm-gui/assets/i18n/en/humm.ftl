@@ -7,13 +7,13 @@
 ## This is the source catalog: `en` is `AVAILABLE_LOCALES[0]`, every
 ## negotiation's final fallback, and the key set every other catalog is
 ## tested against (`i18n::tests::every_locale_has_exactly_the_en_key_set`,
-## both directions). Sixteen sibling catalogs are embedded alongside it --
+## both directions). Seventeen sibling catalogs are embedded alongside it --
 ## `../ca`, `../da`, `../nl`, `../fr`, `../de`, `../es`, `../it`, `../ja`,
 ## `../lv`, `../pl`, `../pt-BR`, `../ru`, `../tr`, `../uk`, `../zh-CN`,
-## `../zh-TW` -- all 17 of Buzz `main`'s `ui_locales` codes (including `fr`
-## and `tr_TR`). **Adding or renaming a key here is not a local edit**: it
-## must land in all seventeen catalogs in the same commit, or the
-## completeness tests fail.
+## `../zh-TW`, `../ko` -- all 18 of Buzz `main`'s `ui_locales` codes
+## (including `fr`, `tr_TR`, and `ko_KR`). **Adding or renaming a key here
+## is not a local edit**: it must land in all eighteen catalogs in the same
+## commit, or the completeness tests fail.
 
 ## Locale display names (i18n::display_name, F-008a) -- one key per
 ## i18n::AVAILABLE_LOCALES entry; every catalog carries the *whole* set, so
@@ -30,6 +30,7 @@ locale-name-de-de = German
 locale-name-es-es = Spanish
 locale-name-it-it = Italian
 locale-name-ja-jp = Japanese
+locale-name-ko-kr = Korean
 locale-name-lv-lv = Latvian
 locale-name-pl-pl = Polish
 locale-name-pt-br = Portuguese (Brazil)

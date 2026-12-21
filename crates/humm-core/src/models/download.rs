@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 
 use crate::cancel::CancelToken;
 use crate::domain::ModelSize;
@@ -96,7 +96,7 @@ impl ModelDownloader {
     /// instead of the real HuggingFace host — for tests and mirrors.
     pub fn with_hf_base(root: impl Into<PathBuf>, hf_base: impl Into<String>) -> Self {
         ModelDownloader {
-            client: crate::http::blocking_client(),
+            client: download_client(),
             root: root.into(),
             hf_base: hf_base.into(),
         }
@@ -290,7 +290,11 @@ impl ModelDownloader {
             }),
             [file] => {
                 let final_path = self.root.join(registry::hf_repo_model_file_name(repo));
-                let url = format!("{}/{repo}/resolve/main/{file}", self.hf_base);
+                let url = format!(
+                    "{}/{}/resolve/main/{file}",
+                    self.hf_base,
+                    encode_hf_repo(repo)
+                );
                 self.ensure_artifact(&url, &final_path, None, progress, cancel)?;
                 Ok(ResolvedModel {
                     path: final_path,
@@ -763,13 +767,29 @@ impl ModelDownloader {
         url: &str,
         range: Option<&str>,
     ) -> Result<reqwest::blocking::Response, ModelError> {
-        let mut request = self.client.get(url);
-        if let Some(r) = range {
-            request = request.header(reqwest::header::RANGE, r);
+        let client = self.client.clone();
+        let url_owned = url.to_string();
+        let range_owned = range.map(str::to_string);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut request = client.get(&url_owned);
+            if let Some(r) = range_owned.as_deref() {
+                request = request.header(reqwest::header::RANGE, r);
+            }
+            let _ = tx.send(request.send());
+        });
+        match rx.recv_timeout(DOWNLOAD_TIMEOUT) {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(e)) => Err(ModelError::Http {
+                detail: format!("{url}: {e}"),
+            }),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(ModelError::Http {
+                detail: format!("{url}: download timed out waiting for a response"),
+            }),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(ModelError::Http {
+                detail: format!("{url}: download worker exited without a response"),
+            }),
         }
-        request.send().map_err(|e| ModelError::Http {
-            detail: format!("{url}: {e}"),
-        })
     }
 
     /// Streams `response`'s body into `partial_path` (appending if the
@@ -827,26 +847,80 @@ impl ModelDownloader {
             total,
         });
 
-        let mut buf = [0u8; 8192];
-        loop {
-            let n = response.read(&mut buf).map_err(|e| ModelError::Http {
-                detail: e.to_string(),
-            })?;
-            if n == 0 {
-                break;
+        // Bound the queue so a fast network cannot buffer the whole model in
+        // memory. A full channel blocks the reader, which stops socket reads
+        // and applies TCP backpressure. Dropping `rx` unblocks a waiting send.
+        let (tx, rx) = std::sync::mpsc::sync_channel(DOWNLOAD_CHUNK_QUEUE);
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            loop {
+                match response.read(&mut buf) {
+                    Ok(0) => {
+                        let _ = tx.send(Ok(None));
+                        break;
+                    }
+                    Ok(n) => {
+                        if tx.send(Ok(Some(buf[..n].to_vec()))).is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Err(err.to_string()));
+                        break;
+                    }
+                }
             }
-            file.write_all(&buf[..n])?;
-            downloaded += n as u64;
-            progress(DownloadProgress {
-                file: file_name.to_string(),
-                downloaded,
-                total,
-            });
+        });
+        loop {
             if cancel.is_canceled() {
                 return Err(ModelError::Canceled);
             }
+            match rx.recv_timeout(DOWNLOAD_TIMEOUT) {
+                Ok(Ok(None)) => break,
+                Ok(Ok(Some(chunk))) => {
+                    file.write_all(&chunk)?;
+                    downloaded += chunk.len() as u64;
+                    progress(DownloadProgress {
+                        file: file_name.to_string(),
+                        downloaded,
+                        total,
+                    });
+                }
+                Ok(Err(detail)) => {
+                    return Err(ModelError::Http { detail });
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(ModelError::Http {
+                        detail: "download timed out waiting for data".to_string(),
+                    });
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         }
         Ok(())
+    }
+}
+
+/// Buzz's model download GET uses `timeout=30` (`model_loader.py`). That
+/// bound is connect plus inactivity, not a cap on a large file's total
+/// transfer time.
+const DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Chunks the body reader may queue ahead of the file writer. Each chunk is
+/// at most 8 KiB, so the queue stays small while the writer catches up.
+const DOWNLOAD_CHUNK_QUEUE: usize = 8;
+
+fn download_client() -> reqwest::blocking::Client {
+    loop {
+        match crate::http::blocking_client_builder()
+            .connect_timeout(DOWNLOAD_TIMEOUT)
+            .build()
+        {
+            Ok(client) => return client,
+            Err(e) => {
+                log::error!("failed to build a model-download HTTP client ({e}); retrying");
+            }
+        }
     }
 }
 
@@ -854,7 +928,7 @@ impl ModelDownloader {
 /// shared by [`ModelDownloader::expected_sha256`] and its tests, so the two
 /// can never drift apart.
 fn tree_api_url(base: &str, repo: &str) -> String {
-    format!("{base}/api/models/{repo}/tree/main")
+    format!("{base}/api/models/{}/tree/main", encode_hf_repo(repo))
 }
 
 /// The HuggingFace repo-info API URL for `repo` at a given `base` — shared
@@ -862,7 +936,31 @@ fn tree_api_url(base: &str, repo: &str) -> String {
 /// [`tree_api_url`]: this endpoint returns the whole repo record (including
 /// `siblings[].rfilename`, the full file listing), not per-file digests.
 fn hf_repo_api_url(base: &str, repo: &str) -> String {
-    format!("{base}/api/models/{repo}")
+    format!("{base}/api/models/{}", encode_hf_repo(repo))
+}
+
+/// Percent-encode each Hugging Face repo path segment so `?`, `#`, and
+/// similar characters cannot change the request URL. `/` between owner and
+/// name stays a path separator. Valid ids such as `openai/whisper-tiny`
+/// are unchanged.
+fn encode_hf_repo(repo: &str) -> String {
+    repo.split('/')
+        .map(encode_hf_path_segment)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn encode_hf_path_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 /// Picks the ggml model candidates out of a Hugging Face repo's file listing
@@ -1387,6 +1485,17 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use std::io::Cursor;
+
+    #[test]
+    fn encode_hf_repo_keeps_slash_and_escapes_query_chars() {
+        assert_eq!(encode_hf_repo("openai/whisper-tiny"), "openai/whisper-tiny");
+        assert_eq!(encode_hf_repo("foo/bar?x=1"), "foo/bar%3Fx%3D1");
+        assert_eq!(encode_hf_repo("foo/bar#frag"), "foo/bar%23frag");
+        assert_eq!(
+            hf_repo_api_url("https://huggingface.co", "foo/bar?x=1"),
+            "https://huggingface.co/api/models/foo/bar%3Fx%3D1"
+        );
+    }
 
     #[test]
     fn coreml_failure_action_degrades_only_on_transport_error() {

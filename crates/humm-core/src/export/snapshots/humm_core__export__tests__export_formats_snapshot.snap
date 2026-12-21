@@ -1,6 +1,5 @@
 ---
-source: crates/humm-core/src/export.rs
-assertion_line: 504
+source: crates/humm-core/src/export/mod.rs
 expression: out
 ---
 == TXT ==
@@ -24,7 +23,7 @@ multiline segment
 
 4
 00:00:06,100 --> 00:00:07,000
-  padded text  
+padded text
 
 5
 00:00:07,000 --> 00:00:08,000
@@ -44,7 +43,7 @@ troisième
 multiligne
 
 00:00:06.100 --> 00:00:07.000
-  texte rembourré  
+texte rembourré
 
 00:00:07.000 --> 00:00:08.000
 segment final

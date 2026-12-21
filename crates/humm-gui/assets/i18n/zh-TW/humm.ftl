@@ -90,6 +90,7 @@ locale-name-de-de = 德語
 locale-name-es-es = 西班牙語
 locale-name-it-it = 義大利語
 locale-name-ja-jp = 日語
+locale-name-ko-kr = 韓語
 locale-name-lv-lv = 拉脫維亞語
 locale-name-pl-pl = 波蘭語
 locale-name-pt-br = 葡萄牙語（巴西）

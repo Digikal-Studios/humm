@@ -9,18 +9,16 @@ port must reproduce byte-for-byte.
 Buzz pipeline being replicated (``transcription_resizer_widget.py:52-132``):
 
     DB segments  --get_transcript-->  WhisperResult(list-of-sentence-dicts)
-                 --regroup(algo)-->   segments  --int(x*100)-->  Segment(ms)
+                 --regroup(algo)-->   segments  --round(x*1000)-->  Segment(ms)
 
 Each DB "segment" (a word-level row) becomes one stable-ts *word*
-``{'word': text + sep, 'start': start_ms/100, 'end': end_ms/100}`` (fake-seconds
-= ms/100 -- Buzz's unit quirk). ``sep`` is ``""`` for the six non-spacing
-languages else ``" "``. Rows are accumulated into a *sentence* segment each time
+``{'word': text + sep, 'start': start_ms/1000, 'end': end_ms/1000}`` (Buzz
+``c6c0a69``). ``sep`` is ``""`` for the six non-spacing languages else ``" "``.
+Rows are accumulated into a *sentence* segment each time
 ``SENTENCE_END = re.compile(r'.*[.!?。！？]')`` ``.match``es the row text; the
 trailing partial group is kept. ``.regroup(algo)`` then runs, and each output
-segment is re-emitted as ``int(segment.start*100), int(segment.end*100)`` --
-truncation toward zero, which for ~6.5% of ms values shifts the boundary by 1ms
-(e.g. 29ms -> fake 0.29 -> 28.999...*100 -> int 28). That quirk is intentional
-and is exactly what these fixtures capture.
+segment is re-emitted as ``round(segment.start*1000), round(segment.end*1000)``
+(Buzz ``4706c10``).
 
 Import strategy (see the ``stubs/`` dir and ``_import_stable_whisper`` below):
 ``stable_whisper/__init__.py`` eagerly imports whisper/torch, so we bypass it by
@@ -112,8 +110,8 @@ def build_result_dict(rows, language):
         words.append(
             {
                 "word": row["text"] + separator,
-                "start": row["start"] / 100,
-                "end": row["end"] / 100,
+                "start": row["start"] / 1000,
+                "end": row["end"] / 1000,
             }
         )
         text += row["text"] + separator
@@ -133,7 +131,11 @@ def run_case(result_mod, rows, language, algo):
     result = result_mod.WhisperResult(result_dict, force_order=False, check_sorted=False)
     result.regroup(algo)
     return [
-        {"start": int(seg.start * 100), "end": int(seg.end * 100), "text": seg.text}
+        {
+            "start": round(seg.start * 1000),
+            "end": round(seg.end * 1000),
+            "text": seg.text,
+        }
         for seg in result.segments
     ]
 
@@ -141,7 +143,7 @@ def run_case(result_mod, rows, language, algo):
 # ---------------------------------------------------------------------------
 # Fixture cases: (name, language, algo, input word-level rows).
 # Timings are DB milliseconds; text is one word-level row each. Gaps chosen so
-# fake-seconds (ms/100) exercise the intended op (mg=0.2 == 20ms real gap).
+# seconds (ms/1000) exercise the intended op (mg=0.2 == 200ms real gap).
 # ---------------------------------------------------------------------------
 
 def _words(*specs):

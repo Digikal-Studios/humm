@@ -1,6 +1,6 @@
 # Buzz `main` gaps after v1.4.5
 
-Compared Buzz `origin/main` `298dbf003505cf945bdfd1eb8e705348b59a5b34` with every commit after `aaf98634cd354be207e00cc5aaa1bfbd9e19cf22` (v1.4.5, "Prevent system sleep while transcriptions are queued"). Buzz was read from a shallow clone of `https://github.com/chidiwilliams/buzz` after `git fetch origin main`. It is not vendored.
+Buzz ground truth for this pass is `origin/main` `1a6b8895e957da7cf6a9f2b7679230e3b5495334`. The table below is the earlier walk from v1.4.5 `aaf98634cd354be207e00cc5aaa1bfbd9e19cf22` through `298dbf003505cf945bdfd1eb8e705348b59a5b34`. Buzz was read from a clone of `https://github.com/chidiwilliams/buzz`. It is not vendored. The review-findings pass closed the named post-`298dbf0` behavior gaps C-01 through C-12, C-16, C-17, and C-19. Later Buzz commits are covered only where a named finding required a code or doc fix.
 
 **humm baseline (this doc’s tip):** `171c72eb2bd80ea2db313cd6d423e63c73cfbd90` (`origin/main`, includes PRs #3–#9). Earlier drafts of this file cited `1bbe893` (post-#4) and the `cursor/buzz-main-parity-f2bf` branch; behaviors marked **implemented** below landed via that branch as PR #5 (`acff1d6`) and are on `main` now.
 
@@ -48,9 +48,9 @@ humm already runs `--identify-speakers` on decoded PCM through `OrtDiarizer` (`s
 | `851c8b3` FunASR (#1651) | Hugging Face FunASR models. | **Named exception** (README + ADR-008 / Q-2). |
 | `d05a48a` Unreadable folder-watch path (#1653) | A media path whose metadata cannot be read must not crash the watcher. | Already on `main` (`folderwatch.rs` drops a failed `metadata`). |
 | `c02e63f` `/SUPPRESSMSGBOXES` (#1654) | Inno Setup flag. | Windows installer. No humm behavior. |
-| `c6c0a69` Merge-by-gap in the resizer (#1658) | Gap merge was dividing milliseconds by 100. | Already on `main`. humm's resizer does not do that division. |
+| `c6c0a69` Merge-by-gap in the resizer (#1658) | Gap merge was dividing milliseconds by 100. | **Implemented:** humm's merge path now divides milliseconds by 1000, matching current Buzz. |
 | `f1b943c` XDG secret-portal freeze (#1663) | Reading the secret service through the portal blocked the UI for about five seconds. | Not ported as a code change. humm uses the `keyring` crate. The freeze is in Buzz's Qt/portal secret read. |
-| `053b388` Skip names with square brackets (#1659) | `glob.escape` the stem, and run `safe_filename_component` so `what?` matches the exported `what_`. | Brackets were already literal (`starts_with`, covered by a test). **Implemented:** the result-file search sanitizes the stem before matching. |
+| `053b388` Skip names with square brackets (#1659) | `glob.escape` the stem, and run `safe_filename_component` so `what?` matches the exported `what_`. | **Implemented:** result-file search matches only the sanitized stem or the export-template name, so brackets stay literal and `episode1` does not match `episode10`. |
 | `6186d09` Short timestamp fractions (#1660) | `00:00:05.5` is 5500 ms; longer fractions keep three digits. | Already on `main` (`viewer::timestamp::parse_timestamp`). |
 | `23d848b` Download URL audio before speech extraction (#1667) | URL tasks download before speech extraction and plugins, and a late download signal after cancel is ignored. | Order already on `main`: `Runner::run_job` fetches the URL before skip and isolation. The Qt thread handoff was not re-created. |
 | `ee01182` CUDA prompt on a deleted window (#1668) | Do not show the CUDA dialog if the main window is gone. | Buzz CUDA setup UI. No humm behavior. |

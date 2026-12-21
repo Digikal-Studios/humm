@@ -45,8 +45,8 @@ use std::time::Instant;
 use serde::Serialize;
 
 use humm_core::boundary::{
-    AudioDecoder, AudioEncoder, MediaFetcher, MediaProber, SpeechIsolator, TaskStore,
-    TranscriptionEngine,
+    AudioDecoder, AudioEncoder, LanguageDetector, MediaFetcher, MediaProber, NoiseReducer,
+    SpeechIsolator, TaskStore, TranscriptionEngine,
 };
 use humm_core::cancel::CancelToken;
 use humm_core::diarize::Diarizer;
@@ -72,10 +72,11 @@ use humm_core::queue::{
 };
 use humm_core::secrets::{SecretKey, SecretStore};
 use humm_core::settings::{OpenAiSettings, PostprocSettings, Settings};
+use humm_dfn::DfNoiseReducer;
 use humm_diarize::OrtDiarizer;
 use humm_media::{DemucsIsolator, FfmpegDecoder, FfprobeProber, YtDlpFetcher, probe_binaries};
 use humm_store::{KeyringSecretStore, SqliteStore};
-use humm_whisper::WhisperEngine;
+use humm_whisper::{WhisperEngine, WhisperLangDetector};
 
 use crate::args::{AddArgs, ModelTypeArg};
 
@@ -300,10 +301,17 @@ fn execute(args: &AddArgs, language: Option<Language>) -> ExitCode {
         source_disposition: None,
     };
 
-    let decoder: Arc<dyn AudioDecoder> = Arc::new(FfmpegDecoder::new());
+    let decoder_impl = Arc::new(FfmpegDecoder::new());
+    let decoder: Arc<dyn AudioDecoder> = Arc::clone(&decoder_impl) as Arc<dyn AudioDecoder>;
     let prober: Arc<dyn MediaProber> = Arc::new(FfprobeProber::new());
     let fetcher = build_fetcher(&settings);
     let store_dyn: Arc<dyn TaskStore> = Arc::clone(&store) as Arc<dyn TaskStore>;
+    let settings_handle = Arc::new(Mutex::new(settings.clone()));
+    let reducer = Arc::new(DfNoiseReducer::new(Arc::clone(&decoder_impl)));
+    let lang_detector = Arc::new(WhisperLangDetector::new(
+        use_gpu,
+        Arc::clone(&settings_handle),
+    ));
 
     let deps = RunnerDeps {
         store: store_dyn,
@@ -338,22 +346,11 @@ fn execute(args: &AddArgs, language: Option<Language>) -> ExitCode {
         // constructed (not gated on `args.extract_speech`), since
         // `queue::Runner::run_job` only ever calls `isolate` when the
         // *task's own* `options.extract_speech` is set (`RunnerDeps::
-        // isolator`'s doc). `reducer`/`lang_detector` stay `None` on the CLI,
-        // unlike `postproc` above (which the CLI wires, not `None`): F-112
-        // noise reduction and F-114 language detection are GUI-configured-
-        // only pre-hooks with no CLI adapter yet, so a CLI user who enables
-        // `noise_reduction.enabled`/`language_detection.enabled` in
-        // settings.toml sees no effect and no error — `run_job`'s own gate
-        // is `cfg.enabled && self.reducer/lang_detector.is_some()`, and the
-        // CLI's `None` here silently fails that second half. A real
-        // deviation from GUI parity (see `docs/HUMM_SURFACE.md`'s
-        // postproc-hook table and this milestone's deviations ledger), not
-        // a deliberate "postproc: None" stance — the CLI's `postproc` field
-        // is `Some` and does run skip/resizer/summary/docx from
-        // settings.toml.
+        // isolator's doc). Noise reduction and language detection use the
+        // same adapters as the GUI, gated by `settings.toml`.
         isolator: Some(Arc::new(DemucsIsolator::new()) as Arc<dyn SpeechIsolator>),
-        reducer: None,
-        lang_detector: None,
+        reducer: Some(reducer as Arc<dyn NoiseReducer>),
+        lang_detector: Some(lang_detector as Arc<dyn LanguageDetector>),
         diarizer,
     };
 

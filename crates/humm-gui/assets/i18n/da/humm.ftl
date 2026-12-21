@@ -63,6 +63,7 @@ locale-name-de-de = Tysk
 locale-name-es-es = Spansk
 locale-name-it-it = Italiensk
 locale-name-ja-jp = Japansk
+locale-name-ko-kr = Koreansk
 locale-name-lv-lv = Lettisk
 locale-name-pl-pl = Polsk
 locale-name-pt-br = Portugisisk (Brasilien)

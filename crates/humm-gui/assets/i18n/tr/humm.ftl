@@ -25,6 +25,7 @@ locale-name-de-de = Almanca
 locale-name-es-es = İspanyolca
 locale-name-it-it = İtalyanca
 locale-name-ja-jp = Japonca
+locale-name-ko-kr = Korece
 locale-name-lv-lv = Letonca
 locale-name-pl-pl = Lehçe
 locale-name-pt-br = Portekizce (Brezilya)

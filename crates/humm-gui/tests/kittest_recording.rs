@@ -755,6 +755,7 @@ fn test_services(store: Arc<SqliteStore>, dir: &Path) -> Services {
         translate: services::default_test_translate(),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     })
 }
 
@@ -1180,6 +1181,7 @@ fn scripted_end_to_end_record_two_utterances_then_stop() {
         translate: services::default_test_translate(),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     });
 
     // Uniform-loud script covering both batches (0.5 amplitude — well above
@@ -1420,6 +1422,7 @@ fn chunk_skipped_shows_transient_warning() {
         translate: services::default_test_translate(),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     });
 
     let mock_capture = Arc::new(Mutex::new(MockCapture::new(vec![0.5; 2 * BATCH_SAMPLES])));
@@ -1567,6 +1570,7 @@ fn chunk_skipped_warning_clears_on_stop_without_a_following_success() {
         translate: services::default_test_translate(),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     });
 
     // Only the first batch is ever pumped in this test (`SharedMockCapture`'s
@@ -1669,6 +1673,7 @@ fn chunk_skipped_warning_clears_under_the_terminal_error_state() {
         translate: services::default_test_translate(),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     });
 
     // 3 batches' worth: `AlwaysFailEngine` pumps the 2nd and 3rd itself
@@ -1847,6 +1852,7 @@ fn api_backend_scripted_end_to_end_record_two_utterances_then_stop() {
         translate: services::default_test_translate(),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     });
 
     let mock_capture = Arc::new(Mutex::new(MockCapture::new(vec![0.5; 2 * BATCH_SAMPLES])));
@@ -1990,6 +1996,7 @@ fn api_backend_missing_key_shows_an_inline_error_and_never_starts_a_session() {
         translate: services::default_test_translate(),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     });
 
     // `RecordingDeps::secrets` is left with no stored key at all (a fresh
@@ -2095,6 +2102,7 @@ fn missing_key_precheck_does_not_tear_down_a_still_running_translator_from_a_pri
         }))),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     });
 
     let mock_capture = Arc::new(Mutex::new(MockCapture::new(vec![0.5; 2 * BATCH_SAMPLES])));
@@ -2223,6 +2231,7 @@ fn session_thread_panic_recovers_the_window_and_completes_the_store_row() {
         translate: services::default_test_translate(),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     });
 
     let mock_capture = Arc::new(Mutex::new(MockCapture::new(vec![0.5; 2 * BATCH_SAMPLES])));
@@ -2372,6 +2381,7 @@ fn live_translation_end_to_end_panel_export_and_store() {
         }))),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     });
 
     let mock_capture = Arc::new(Mutex::new(MockCapture::new(vec![0.5; 2 * BATCH_SAMPLES])));
@@ -2558,6 +2568,7 @@ fn late_translation_arrivals_after_stop_reach_panel_store_and_export() {
         translate: Arc::clone(&spawner) as Arc<dyn TranslateSpawner>,
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     });
 
     let mock_capture = Arc::new(Mutex::new(MockCapture::new(vec![0.5; 2 * BATCH_SAMPLES])));
@@ -2745,6 +2756,7 @@ fn live_translation_disabled_spawns_no_translator_and_persists_no_translations()
         }))),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     });
 
     let mock_capture = Arc::new(Mutex::new(MockCapture::new(vec![0.5; 2 * BATCH_SAMPLES])));
