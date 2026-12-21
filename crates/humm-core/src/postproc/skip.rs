@@ -675,21 +675,19 @@ mod tests {
 
     #[test]
     fn star_in_stem_is_literal_in_template_match() {
-        let tmp = TempDir::new().expect("tempdir");
-        let templated = tmp.path().join("foo*bar (transcribed on 2026-01-01).srt");
-        std::fs::write(&templated, "1\n00:00:00,000 --> 00:00:01,000\nhit\n").expect("write");
-        std::fs::write(
-            tmp.path().join("fooXbar (transcribed on 2026-01-01).srt"),
-            "1\n00:00:00,000 --> 00:00:01,000\nother\n",
-        )
-        .expect("write decoy");
-        let found = candidates(
-            tmp.path(),
+        // `*` is not a legal Windows filename character, so this checks the
+        // matcher directly rather than writing `foo*bar` to disk.
+        let template = crate::export::DEFAULT_EXPORT_TEMPLATE;
+        assert!(template_matches(
             "foo*bar",
-            OutputFormat::Srt,
-            crate::export::DEFAULT_EXPORT_TEMPLATE,
-        );
-        assert_eq!(found, vec![templated]);
+            template,
+            "foo*bar (transcribed on 2026-01-01)"
+        ));
+        assert!(!template_matches(
+            "foo*bar",
+            template,
+            "fooXbar (transcribed on 2026-01-01)"
+        ));
     }
 
     // -- format order: TXT before SRT before VTT --------------------------
