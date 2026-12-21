@@ -718,6 +718,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn coreml_state_missing_when_sentinel_is_a_symlink() {
         let dir = tempfile::tempdir().expect("tempdir");

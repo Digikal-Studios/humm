@@ -2037,6 +2037,7 @@ mod tests {
         assert!(!target_dir.join(registry::SENTINEL_SUFFIX).exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn place_coreml_contents_refuses_a_symlink_that_escapes_only_after_rename() {
         let dir = tempfile::tempdir().expect("tempdir");
