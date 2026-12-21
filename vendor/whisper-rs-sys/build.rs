@@ -1,4 +1,4 @@
-//! Unpack pinned whisper-rs-sys 0.15.0 and compile it with one source change.
+//! Unpack pinned whisper-rs-sys 0.15.0 and compile it with the humm source patches.
 //!
 //! `upstream.rs` is that crate's `build.rs` with `main` renamed to `run`.
 //! It still expects to be executed with the crate root as the process
@@ -18,7 +18,7 @@ const CRATE_SHA256: &str = "6986c0fe081241d391f09b9a071fbcbb59720c3563628c3c8290
 
 /// Bump if [`COREML_INIT_WITH_GPU_GATE`] changes, so a stale OUT_DIR cmake
 /// tree is rebuilt. The stamp also includes the crate digest.
-const PATCH_ID: &str = "skip-coreml-when-use-gpu-false-v1+n-dims-guard-v1";
+const PATCH_ID: &str = "skip-coreml-when-use-gpu-false-v1+n-dims-guard-v1+ttype-guard-v1";
 
 /// The ungated CoreML block in whisper.cpp 1.8.3 `whisper_init_state`.
 const COREML_INIT_UNCONDITIONAL: &str = r#"#ifdef WHISPER_USE_COREML
@@ -141,16 +141,21 @@ fn patch_whisper_cpp(path: &Path) {
         );
     }
     let patched = original.replacen(COREML_INIT_UNCONDITIONAL, COREML_INIT_WITH_GPU_GATE, 1);
-    let patched = patch_n_dims_guards(&patched, path);
+    let patched = patch_tensor_header_guards(&patched, path);
     fs::write(path, patched)
         .unwrap_or_else(|err| panic!("write patched {}: {err}", path.display()));
 }
 
-/// whisper.cpp 1.8.3 reads `n_dims` and writes `ne[i]` with no range check.
-/// A crafted model can overflow the 4-slot `ne` array. Valid models use
-/// `0 <= n_dims <= 4`, so this guard does not change their load path.
-/// Upstream added the same check in `df1547b`.
-fn patch_n_dims_guards(source: &str, path: &Path) -> String {
+/// whisper.cpp 1.8.3 reads `n_dims` and `ttype` from the tensor header and
+/// uses them with no range check. A crafted model can overflow the 4-slot
+/// `ne` array, or index `type_traits` off the end (`CVE-2026-110810`).
+/// Valid models use `0 <= n_dims <= 4` and `0 <= ttype < GGML_TYPE_COUNT`,
+/// so these guards do not change their load path. Upstream added the
+/// `n_dims` check in `df1547b` and the `ttype` check in `60c0be6` (v1.9.5).
+///
+/// The build panics when either original loop is missing or no longer unique,
+/// so a whisper.cpp bump cannot keep compiling the unpatched loader.
+fn patch_tensor_header_guards(source: &str, path: &Path) -> String {
     const MODEL_OLD: &str = r#"            if (loader->eof(loader->context)) {
                 break;
             }
@@ -177,6 +182,11 @@ fn patch_n_dims_guards(source: &str, path: &Path) -> String {
 
             if (n_dims < 0 || n_dims > 4) {
                 WHISPER_LOG_ERROR("%s: invalid n_dims %d in model file (expected 0 <= n_dims <= 4)\n", __func__, n_dims);
+                return false;
+            }
+
+            if (ttype < 0 || ttype >= GGML_TYPE_COUNT) {
+                WHISPER_LOG_ERROR("%s: invalid ttype %d in model file (expected 0 <= ttype < %d)\n", __func__, ttype, GGML_TYPE_COUNT);
                 return false;
             }
 
@@ -225,6 +235,11 @@ fn patch_n_dims_guards(source: &str, path: &Path) -> String {
                 return nullptr;
             }
 
+            if (ttype < 0 || ttype >= GGML_TYPE_COUNT) {
+                WHISPER_LOG_ERROR("%s: invalid ttype %d in model file (expected 0 <= ttype < %d)\n", __func__, ttype, GGML_TYPE_COUNT);
+                return nullptr;
+            }
+
             int32_t nelements = 1;
             int32_t ne[4] = { 1, 1, 1, 1 };
             for (int i = 0; i < n_dims; ++i) {
@@ -250,7 +265,8 @@ fn patch_n_dims_guards(source: &str, path: &Path) -> String {
         let matches = patched.matches(old).count();
         if matches != 1 {
             panic!(
-                "expected exactly one {label} n_dims load loop in {}, found {matches}",
+                "expected exactly one {label} tensor-header load loop in {}, found {matches} — \
+                 whisper.cpp 1.8.3 moved; update the patch in build.rs",
                 path.display()
             );
         }
