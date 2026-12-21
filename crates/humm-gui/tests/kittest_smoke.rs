@@ -57,6 +57,7 @@ fn test_services(_cc: &eframe::CreationContext<'_>, dir: &Path) -> Services {
         translate: services::default_test_translate(),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     })
 }
 

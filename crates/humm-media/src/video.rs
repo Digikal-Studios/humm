@@ -134,6 +134,7 @@ impl FfmpegFrameStream {
             .args(["-ss", &start_secs.to_string()])
             .arg("-i")
             .arg(path)
+            .args(["-map", &format!("0:{}", info.stream_index)])
             .args(["-f", "rawvideo"])
             .args(["-pix_fmt", "rgba"])
             .args(["-s", &format!("{}x{}", info.width, info.height)])
@@ -154,7 +155,15 @@ impl FfmpegFrameStream {
         })?;
         let (mut child, group) = spawned.into_parts();
 
-        let stdout = child.stdout.take().expect("stdout was piped at spawn");
+        let stdout = match child.stdout.take() {
+            Some(stdout) => stdout,
+            None => {
+                let _ = child.kill();
+                return Err(MediaError::DecodeFailed {
+                    detail: "ffmpeg stdout was not piped at spawn".to_string(),
+                });
+            }
+        };
         // RGBA: 4 bytes/pixel (deviations ledger #10; Buzz's rgb24 is 3).
         let frame_size = info.width as usize * info.height as usize * 4;
 
@@ -205,7 +214,11 @@ impl FfmpegFrameStream {
 impl FrameStream for FfmpegFrameStream {
     fn frame_for(&mut self, position: Millis) -> Option<VideoFrame> {
         let frame_ms = 1000.0 / self.info.fps;
-        let mut frames = self.state.frames.lock().expect("frames lock poisoned");
+        let mut frames = self
+            .state
+            .frames
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (ts, rgba) = select_frame(&mut frames, position, frame_ms)?;
         Some(VideoFrame {
             ts,
@@ -256,7 +269,11 @@ fn read_loop(
             if stop.load(Ordering::SeqCst) {
                 break 'read;
             }
-            let len = state.frames.lock().expect("frames lock poisoned").len();
+            let len = state
+                .frames
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len();
             if len < MAX_BUFFER {
                 break;
             }
@@ -273,7 +290,7 @@ fn read_loop(
                 state
                     .frames
                     .lock()
-                    .expect("frames lock poisoned")
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .push_back((ts, buf.clone()));
                 n += 1;
             }
@@ -408,6 +425,7 @@ mod tests {
             width: 320,
             height: 240,
             fps: 25.0,
+            stream_index: 0,
         };
         let err = match streamer.open(Path::new("/irrelevant"), Millis(0), &info) {
             Ok(_) => panic!("missing binary should fail to spawn"),

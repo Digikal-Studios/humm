@@ -40,6 +40,7 @@ locale-name-de-de = Deutsch
 locale-name-es-es = Spanisch
 locale-name-it-it = Italienisch
 locale-name-ja-jp = Japanisch
+locale-name-ko-kr = Koreanisch
 locale-name-lv-lv = Lettisch
 locale-name-pl-pl = Polnisch
 locale-name-pt-br = Portugiesisch (Brasilien)

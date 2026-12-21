@@ -290,6 +290,7 @@ fn download_phases_render_media_then_model_then_complete() {
         translate: services::default_test_translate(),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     });
 
     // Enqueued directly against `services.queue()` *before* `services` moves
@@ -301,9 +302,11 @@ fn download_phases_render_media_then_model_then_complete() {
     // the harness's first frame below.
     let id = TranscriptionId::new();
     let url: url::Url = "https://example.com/clip.mp3".parse().expect("valid url");
-    services
-        .queue()
-        .enqueue(id, sample_spec(Input::Url(url)), Source::UrlImport);
+    services.queue().expect("queue present").enqueue(
+        id,
+        sample_spec(Input::Url(url)),
+        Source::UrlImport,
+    );
 
     let mut harness = wide_harness(services);
     harness.run(); // spawns the (lazily-created) event pump

@@ -76,6 +76,21 @@ fn escape_text(text: &str) -> String {
     out
 }
 
+/// Replaces XML 1.0 illegal characters with spaces, matching Buzz
+/// `_write_docx_package` (`docx_writer.py`). Tab, LF, and CR stay.
+fn xml10_sanitize(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            let code = ch as u32;
+            if matches!(code, 0x00..=0x08 | 0x0B | 0x0C | 0x0E..=0x1F | 0xFFFE | 0xFFFF) {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
 /// One `<w:r>` run: `<w:rPr><w:b/></w:rPr>` when `bold`, then the escaped
 /// text inside a `xml:space="preserve"` `<w:t>` (`_run_xml`,
 /// `plugin.py:172-174`).
@@ -205,7 +220,9 @@ pub fn write_docx(
     paragraph_split: Millis,
 ) -> std::io::Result<()> {
     let body = build_body(title, segments, include_timestamps, paragraph_split);
-    let document_xml = DOCUMENT_TEMPLATE.replace("{body}", &body);
+    // XML escaping leaves characters forbidden by XML 1.0 intact. Buzz
+    // replaces them with spaces after the document is assembled (`82faa54`).
+    let document_xml = xml10_sanitize(&DOCUMENT_TEMPLATE.replace("{body}", &body));
 
     let options = SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
@@ -314,6 +331,21 @@ mod tests {
         assert!(
             xml.contains("he said \"hi\" and it's fine"),
             "quotes/apostrophes must survive unescaped in a text node: {xml}"
+        );
+    }
+
+    #[test]
+    fn xml_illegal_controls_become_spaces() {
+        let segments = vec![seg(0, 500, "a\u{000b}b")];
+        let bytes = write_to_vec(&segments, false, Millis(2000));
+        let xml = document_xml_of(&bytes);
+        assert!(
+            !xml.contains('\u{000b}'),
+            "vertical tab must not appear in document.xml: {xml:?}"
+        );
+        assert!(
+            xml.contains("a b"),
+            "illegal control becomes a space: {xml}"
         );
     }
 

@@ -490,6 +490,10 @@ fn apply_source_disposition(
                 return;
             }
 
+            // Recorders reuse names like "Recording.m4a". Number the new
+            // file instead of replacing the earlier one (Buzz `7f37e4f`).
+            let dest = first_unused_path(&dest);
+
             if let Err(err) = move_file(input, &dest) {
                 log::warn!(
                     "folder-watch: failed to move source {} to {}: {err} — the transcription \
@@ -499,6 +503,33 @@ fn apply_source_disposition(
                 );
             }
         }
+    }
+}
+
+/// Return `path` if nothing exists there, otherwise the first of
+/// `name (1).ext`, `name (2).ext`, ... that is not taken (Buzz
+/// `_first_unused_path`, `file_transcriber.py`). Uses symlink metadata so a
+/// dangling symlink still counts as taken, matching `os.path.lexists`.
+fn first_unused_path(path: &Path) -> PathBuf {
+    if path.symlink_metadata().is_err() {
+        return path.to_path_buf();
+    }
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let extension = path
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy()))
+        .unwrap_or_default();
+    let parent = path.parent().unwrap_or_else(|| Path::new(""));
+    let mut counter = 1u32;
+    loop {
+        let candidate = parent.join(format!("{stem} ({counter}){extension}"));
+        if candidate.symlink_metadata().is_err() {
+            return candidate;
+        }
+        counter += 1;
     }
 }
 
@@ -1454,6 +1485,52 @@ mod tests {
         assert!(
             moved.exists(),
             "the source must be relocated into the export directory"
+        );
+    }
+
+    #[test]
+    fn folder_watch_move_numbers_a_taken_destination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let input_dir = tmp.path().join("in");
+        let output_dir = tmp.path().join("out");
+        std::fs::create_dir_all(&input_dir).unwrap();
+        std::fs::create_dir_all(&output_dir).unwrap();
+        let earlier = output_dir.join("Recording.m4a");
+        std::fs::write(&earlier, b"earlier").unwrap();
+        let input = input_dir.join("Recording.m4a");
+        std::fs::write(&input, b"later").unwrap();
+
+        let formats: BTreeSet<OutputFormat> = [OutputFormat::Txt].into_iter().collect();
+        let mut job = job_with(input.clone(), formats, Some(output_dir.clone()), None);
+        job.output.source_disposition = Some(SourceDisposition::MoveToOutput);
+
+        let decoder = FakeDecoder::new(Pcm::new(vec![0.0; 16_000]));
+        let prober = prober_with_audio();
+        let mut engine = FakeEngine {
+            behavior: EngineBehavior::EmitFixtureSegments,
+        };
+        let mut observer = NullSink;
+        let cancel = CancelToken::new();
+
+        run_file_job(
+            &job,
+            &job.input,
+            None,
+            &EngineTuning::default(),
+            &decoder,
+            &prober,
+            &mut engine,
+            &mut observer,
+            &cancel,
+            None,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(std::fs::read(&earlier).unwrap(), b"earlier");
+        assert_eq!(
+            std::fs::read(output_dir.join("Recording (1).m4a")).unwrap(),
+            b"later"
         );
     }
 

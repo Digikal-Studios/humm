@@ -76,14 +76,18 @@ pub struct MediaInfo {
 /// (`ffmpeg_video_player.py:39-75`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VideoStreamInfo {
-    /// Frame width in pixels.
+    /// Display frame width in pixels. Swapped with [`Self::height`] when
+    /// the stream's rotation modulo 180 is 90 (Buzz `2454529`).
     pub width: u32,
-    /// Frame height in pixels.
+    /// Display frame height in pixels.
     pub height: u32,
     /// Frames per second. Parsed from ffprobe's `r_frame_rate` (`"n/d"` →
     /// `f64`), falling back to `25.0` on a missing/malformed value and
     /// floored to `1.0` (`ffmpeg_video_player.py:61-66,236`).
     pub fps: f64,
+    /// ffprobe stream index of the playable video track. Decode maps
+    /// `0:{index}` so ffmpeg cannot pick a different track (Buzz `c4d3277`).
+    pub stream_index: u32,
 }
 
 /// One decoded video frame, in RGBA byte order (ADR deviation from Buzz's
@@ -544,8 +548,7 @@ pub trait SpeechIsolator: Send + Sync {
 /// Implemented by `humm-dfn`'s `DfNoiseReducer` (pure-Rust DeepFilterNet3 via
 /// `deep_filter`/`tract`, no subprocess, no model download) — the GUI wires
 /// this into [`crate::queue::RunnerDeps::reducer`] unconditionally; the CLI
-/// leaves it `None` (its settings.toml `noise_reduction.enabled` has no
-/// effect there — see `humm-cli::run::execute`'s `RunnerDeps` construction).
+/// constructs the same adapter, gated by `settings.toml`.
 /// Ported from Buzz's `deep_filter_net` plugin
 /// (`plugins/deep_filter_net/plugin.py`).
 pub trait NoiseReducer: Send + Sync {
@@ -563,9 +566,8 @@ pub trait NoiseReducer: Send + Sync {
 /// Implemented by `humm-whisper`'s `WhisperLangDetector` (whisper-rs's
 /// standalone `lang_detect` API on a freshly created context/state) — the
 /// GUI wires this into [`crate::queue::RunnerDeps::lang_detector`]
-/// unconditionally; the CLI leaves it `None` (its settings.toml
-/// `language_detection.enabled` has no effect there — see
-/// `humm-cli::run::execute`'s `RunnerDeps` construction). Ported from Buzz's
+/// unconditionally; the CLI constructs the same adapter, gated by
+/// `settings.toml`. Ported from Buzz's
 /// `enhanced_language_detection` plugin
 /// (`plugins/enhanced_language_detection/plugin.py:59-115`), which spawns a
 /// fresh `whisper-cli --detect-language` process per detection — same cost
@@ -728,6 +730,15 @@ pub trait TaskStore: Send + Sync {
         id: &TranscriptionId,
         segs: &[Segment],
     ) -> Result<(), StoreError>;
+
+    /// True when `id` has no row, or its status is `canceled`. Buzz
+    /// `is_transcription_deleted_or_canceled` (`transcription_service.py`)
+    /// uses the same test before saving a late result. Default `false` so
+    /// test doubles that never delete mid-run stay unchanged.
+    fn deleted_or_canceled(&self, id: &TranscriptionId) -> Result<bool, StoreError> {
+        let _ = id;
+        Ok(false)
+    }
 }
 
 #[cfg(test)]

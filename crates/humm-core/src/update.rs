@@ -12,10 +12,9 @@
 //! or writes `Settings` — it takes and returns plain values.
 //!
 //! Buzz gates the whole check on `platform.system() in ("Windows", "Darwin")`
-//! (`update_checker.py:44-47`), skipping Linux outright. humm targets macOS
-//! only, so that platform gate is deliberately **not** ported: there is no
-//! other platform for humm to run on, so a "skip on Linux" branch would be
-//! dead code.
+//! (`update_checker.py:44-47`), skipping Linux outright. humm ships macOS,
+//! Linux, and Windows archives, so that platform gate is deliberately **not**
+//! ported.
 
 use chrono::NaiveDateTime;
 use serde::Deserialize;
@@ -27,10 +26,9 @@ pub const CHECK_INTERVAL_DAYS: i64 = 7;
 /// humm's own update-manifest endpoint (Q-8: Buzz's `chidiwilliams/buzz`
 /// GitHub endpoint is not reused). humm's repo is hosted on Gitea
 /// (`repo.digikal.com`), which serves `releases/latest/download/<asset>`
-/// URLs the same way GitHub does. No release has been published yet, so this
-/// URL currently 404s — [`check_for_update`] surfaces that as
-/// [`UpdateError::Http`], which is harmless and expected until the first
-/// release exists (see ADR-015's endpoint note in `docs/design/DECISIONS.md`).
+/// URLs the same way GitHub does. GitHub has published `v0.1.1`, but this
+/// Gitea `VERSION_INFO_URL` still 404s, so [`check_for_update`] surfaces
+/// [`UpdateError::Http`] and the notify-only check stays quiet (F-006).
 pub const VERSION_INFO_URL: &str =
     "https://repo.digikal.com/jawad/humm/releases/latest/download/version_info.json";
 
@@ -219,8 +217,8 @@ pub fn parse_version_info(
 
 /// Fetches [`VERSION_INFO_URL`] (or `url`, for tests/mirrors) and parses it —
 /// a thin composition of a blocking `GET` and [`parse_version_info`], with
-/// `arch_key` selected via `cfg!(target_arch = ...)` (humm targets macOS
-/// only: `aarch64` maps to `"macos_arm"`, anything else to `"macos_x86"`).
+/// `arch_key` selected via `cfg!(target_arch = ...)` (`aarch64` maps to
+/// `"macos_arm"`, anything else to `"macos_x86"`).
 /// No test exercises this function over the network (Global Constraint 3);
 /// its two collaborators are covered directly on string fixtures.
 pub fn check_for_update(

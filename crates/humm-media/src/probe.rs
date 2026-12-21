@@ -79,6 +79,8 @@ struct FfprobeOutput {
 struct FfprobeStream {
     codec_type: String,
     #[serde(default)]
+    index: Option<u32>,
+    #[serde(default)]
     disposition: Option<FfprobeDisposition>,
     #[serde(default)]
     width: Option<u32>,
@@ -88,12 +90,32 @@ struct FfprobeStream {
     r_frame_rate: Option<String>,
     #[serde(default)]
     duration: Option<String>,
+    #[serde(default)]
+    tags: Option<FfprobeTags>,
+    #[serde(default)]
+    side_data_list: Vec<FfprobeSideData>,
 }
 
 #[derive(Debug, Deserialize, Default)]
 struct FfprobeDisposition {
     #[serde(default)]
     attached_pic: i64,
+    #[serde(default)]
+    timed_thumbnails: i64,
+    #[serde(default)]
+    still_image: i64,
+    #[serde(default)]
+    default: i64,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct FfprobeTags {
+    rotate: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct FfprobeSideData {
+    rotation: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -113,29 +135,58 @@ fn parse_probe_json(bytes: &[u8]) -> Result<MediaInfo, String> {
     let parsed: FfprobeOutput = serde_json::from_slice(bytes).map_err(|err| err.to_string())?;
 
     let has_audio = parsed.streams.iter().any(|s| s.codec_type == "audio");
-    let video_stream = parsed.streams.iter().find(|s| {
-        s.codec_type == "video" && s.disposition.as_ref().map(|d| d.attached_pic).unwrap_or(0) != 1
+    // Prefer a default stream, then the first playable video track
+    // (Buzz `probe_video`). Skip cover art, timed thumbnails, and stills.
+    let mut indexed: Vec<(usize, &FfprobeStream)> = parsed.streams.iter().enumerate().collect();
+    indexed.sort_by_key(|(_, stream)| {
+        std::cmp::Reverse(
+            stream
+                .disposition
+                .as_ref()
+                .map(|d| d.default != 0)
+                .unwrap_or(false),
+        )
+    });
+    let video_stream = indexed.into_iter().find_map(|(fallback_index, stream)| {
+        if stream.codec_type != "video" {
+            return None;
+        }
+        let disposition = stream.disposition.as_ref();
+        let skip = disposition
+            .is_some_and(|d| d.attached_pic == 1 || d.timed_thumbnails == 1 || d.still_image == 1);
+        if skip {
+            return None;
+        }
+        Some((fallback_index, stream))
     });
     let has_video = video_stream.is_some();
 
-    let video = video_stream.map(|stream| VideoStreamInfo {
-        width: stream.width.unwrap_or(0),
-        height: stream.height.unwrap_or(0),
-        // Floor to 1.0 — Buzz applies this at the player, not the prober
-        // (`ffmpeg_video_player.py:236`); folded in here since humm has no
-        // separate player-info layer.
-        fps: parse_frame_rate(stream.r_frame_rate.as_deref()).max(1.0),
+    let video = video_stream.map(|(fallback_index, stream)| {
+        let mut width = stream.width.unwrap_or(0);
+        let mut height = stream.height.unwrap_or(0);
+        if rotation_swaps_axes(stream) {
+            std::mem::swap(&mut width, &mut height);
+        }
+        VideoStreamInfo {
+            width,
+            height,
+            // Floor to 1.0 — Buzz applies this at the player, not the prober
+            // (`ffmpeg_video_player.py:236`); folded in here since humm has no
+            // separate player-info layer.
+            fps: parse_frame_rate(stream.r_frame_rate.as_deref()).max(1.0),
+            stream_index: stream.index.unwrap_or(fallback_index as u32),
+        }
     });
 
     let format_duration_secs = parsed
         .format
         .as_ref()
         .and_then(|f| f.duration.as_deref())
-        .and_then(|d| d.parse::<f64>().ok());
+        .and_then(parse_duration_secs);
     let duration_secs = format_duration_secs.or_else(|| {
         video_stream
-            .and_then(|s| s.duration.as_deref())
-            .and_then(|d| d.parse::<f64>().ok())
+            .and_then(|(_, s)| s.duration.as_deref())
+            .and_then(parse_duration_secs)
     });
     let duration = duration_secs.map(|secs| Millis((secs * 1000.0).round() as i64));
 
@@ -145,6 +196,38 @@ fn parse_probe_json(bytes: &[u8]) -> Result<MediaInfo, String> {
         has_video,
         video,
     })
+}
+
+/// Finite, non-negative seconds. Buzz ignores non-finite and negative
+/// durations (`3b7f9f8`). `"N/A"` is already a parse miss.
+fn parse_duration_secs(raw: &str) -> Option<f64> {
+    let secs: f64 = raw.parse().ok()?;
+    (secs.is_finite() && secs >= 0.0).then_some(secs)
+}
+
+/// True when display width/height must swap: rotation modulo 180 is 90.
+/// Python `%` is Euclidean, so `-90 % 180 == 90`.
+fn rotation_swaps_axes(stream: &FfprobeStream) -> bool {
+    let rotation = stream
+        .side_data_list
+        .iter()
+        .find_map(|data| data.rotation.as_ref())
+        .and_then(json_to_f64)
+        .or_else(|| {
+            stream
+                .tags
+                .as_ref()
+                .and_then(|tags| tags.rotate.as_deref())
+                .and_then(|raw| raw.parse::<f64>().ok())
+        });
+    rotation.is_some_and(|degrees| degrees.rem_euclid(180.0) == 90.0)
+}
+
+fn json_to_f64(value: &serde_json::Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_i64().map(|n| n as f64))
+        .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
 }
 
 /// Parses ffprobe's `r_frame_rate` (`"n/d"`) into an fps float, falling back
@@ -230,6 +313,46 @@ mod tests {
     #[test]
     fn invalid_json_is_an_error() {
         assert!(parse_probe_json(b"not json").is_err());
+    }
+
+    #[test]
+    fn portrait_rotation_swaps_display_dimensions() {
+        let json = br#"{
+            "streams": [{
+                "codec_type": "video",
+                "index": 0,
+                "width": 64,
+                "height": 48,
+                "side_data_list": [{"rotation": 90}]
+            }],
+            "format": {}
+        }"#;
+        let info = parse_probe_json(json).expect("parse");
+        let video = info.video.expect("video");
+        assert_eq!((video.width, video.height), (48, 64));
+        assert_eq!(video.stream_index, 0);
+    }
+
+    #[test]
+    fn skips_still_image_and_maps_the_playable_stream() {
+        let json = br#"{
+            "streams": [
+                {"codec_type": "video", "index": 0, "disposition": {"still_image": 1}, "width": 10, "height": 10},
+                {"codec_type": "video", "index": 2, "width": 64, "height": 48}
+            ],
+            "format": {}
+        }"#;
+        let info = parse_probe_json(json).expect("parse");
+        let video = info.video.expect("video");
+        assert_eq!(video.stream_index, 2);
+        assert_eq!((video.width, video.height), (64, 48));
+    }
+
+    #[test]
+    fn non_finite_duration_is_ignored() {
+        let json = br#"{"streams": [{"codec_type": "audio"}], "format": {"duration": "inf"}}"#;
+        let info = parse_probe_json(json).expect("parse");
+        assert_eq!(info.duration, None);
     }
 
     // -- Video stream parsing matrix (F-083) --------------------------------

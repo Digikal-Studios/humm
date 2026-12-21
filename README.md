@@ -84,8 +84,8 @@ working OpenBLAS install for speaker diarization.
 - Local Whisper transcription and translation via `whisper-rs` (CLI and GUI)
 - File and URL import (yt-dlp), folder import, drag-and-drop in the GUI
 - Exports: plain text, SubRip (`.srt`), WebVTT (`.vtt`)
-- Task queue, history, preferences, and **all 17** Buzz `main` UI locales
-  (including French `fr` and Turkish `tr_TR`)
+- Task queue, history, preferences, and **all 18** Buzz `main` UI locales
+  (including French `fr`, Turkish `tr_TR`, and Korean `ko_KR`)
 - Optional speech isolation (`demucs`), noise reduction (DeepFilterNet), and
   speaker identification via ONNX/`speakrs` (not Buzz’s NeMo stack) when those
   dependencies are available
@@ -112,7 +112,7 @@ These are intentional carve-outs or known remaining work. Public “parity” or
 | **transformers / Parakeet / MMS / Faster-Whisper** | Hugging Face transformers backends and related model families | Out of scope under ADR-008. Local inference is whisper-rs only. |
 | **Multiple custom Whisper.cpp models** | JSON list of custom ggml models (`f70a02f`) | One custom slot, `ggml-custom.bin` (ADR-008 / ledger P-008). Not renamed to Buzz’s `ggml-model-whisper-custom.bin` (would orphan caches). |
 | **Update payload / installables** | Buzz publishes releases consumers can check | Matrix F-006 stays `implemented` until a real `version_info.json` and a **published** (non-draft) release with installable assets exist. The check degrades on 404; it does not show “Available” against an empty release channel. Draft CI archives are not a public download path. |
-| **Hardcoded English status cells** | Task status text goes through gettext | Column headers are Fluent; task-table status strings in `crates/humm-gui/src/format.rs` (`Queued`, `In Progress…`, etc.) are still English literals. Remaining i18n work. |
+| **Hardcoded English status cells** | Task status text goes through gettext | Status cells use Fluent (`format.rs`). |
 
 Also out of scope as Buzz-internal or toolkit-specific (documented in the gap
 walk, not product bugs): demucs windowed in-process RAM streaming, PortAudio
@@ -135,7 +135,7 @@ Start with the design and analysis docs — not historical recovery notes:
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo test -p humm-media -- --ignored   # needs ffmpeg and yt-dlp
+cargo test -p humm-media -- --ignored   # ffmpeg/yt-dlp; demucs needs HUMM_DEMUCS_CONTRACT=1
 ```
 
 Heavier ignored adapter checks stay off unless an environment variable is

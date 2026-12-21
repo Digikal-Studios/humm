@@ -72,6 +72,7 @@ locale-name-de-de = Niemiecki
 locale-name-es-es = Hiszpański
 locale-name-it-it = Włoski
 locale-name-ja-jp = Japoński
+locale-name-ko-kr = Koreański
 locale-name-lv-lv = Łotewski
 locale-name-pl-pl = Polski
 locale-name-pt-br = Portugalski (Brazylia)

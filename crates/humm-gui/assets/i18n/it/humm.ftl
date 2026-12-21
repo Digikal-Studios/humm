@@ -80,6 +80,7 @@ locale-name-de-de = Tedesco
 locale-name-es-es = Spagnolo
 locale-name-it-it = Italiano
 locale-name-ja-jp = Giapponese
+locale-name-ko-kr = Coreano
 locale-name-lv-lv = Lettone
 locale-name-pl-pl = Polacco
 locale-name-pt-br = Portoghese (Brasiliano)

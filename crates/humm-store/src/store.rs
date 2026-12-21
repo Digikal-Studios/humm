@@ -198,6 +198,27 @@ fn query_error(err: rusqlite::Error) -> StoreError {
     }
 }
 
+/// Buzz `is_transcription_deleted_or_canceled`: a missing row or a
+/// `canceled` status means a late result must not be saved.
+fn transcription_deleted_or_canceled(
+    conn: &Connection,
+    id: &TranscriptionId,
+) -> Result<bool, StoreError> {
+    let status: Option<String> = conn
+        .query_row(
+            "SELECT status FROM transcription WHERE id = ?1",
+            params![id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(query_error)?;
+    Ok(match status.as_deref() {
+        None => true,
+        Some(status) if status == Status::Canceled.as_str() => true,
+        Some(_) => false,
+    })
+}
+
 /// Interprets a raw SQLite value from a `BOOLEAN`-affinity column (
 /// `word_level_timings`, `extract_speech`) as a bool, tolerating every
 /// storage class such a value might arrive in: humm's own
@@ -654,6 +675,7 @@ impl SqliteStore {
                 "SELECT id FROM transcription \
                  WHERE status = ?1 \
                    AND file IS NOT NULL \
+                   AND COALESCE(url, '') = '' \
                    AND length(file) >= length(?2) \
                    AND substr(file, -length(?2)) = ?2 \
                    AND (length(file) = length(?2) \
@@ -1507,6 +1529,11 @@ impl TaskStore for SqliteStore {
         let now = now_iso();
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(query_error)?;
+        // Buzz ignores a result that arrives after the row was deleted or
+        // canceled (`main_window.py` `is_transcription_deleted_or_canceled`).
+        if transcription_deleted_or_canceled(&tx, id)? {
+            return Ok(());
+        }
         tx.execute(
             "UPDATE transcription SET status = ?1, time_ended = ?2 WHERE id = ?3",
             params![Status::Completed.as_str(), now, id.to_string()],
@@ -1558,6 +1585,9 @@ impl TaskStore for SqliteStore {
         let now = now_iso();
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(query_error)?;
+        if transcription_deleted_or_canceled(&tx, id)? {
+            return Ok(());
+        }
         tx.execute(
             "UPDATE transcription SET status = ?1, time_ended = ?2 WHERE id = ?3",
             params![Status::Skipped.as_str(), now, id.to_string()],
@@ -1618,6 +1648,11 @@ impl TaskStore for SqliteStore {
         // `find_completed_by_file_name`/`segments_for`/`set_task_notes`
         // pattern this whole `impl` follows.
         self.replace_segments(*id, segs)
+    }
+
+    fn deleted_or_canceled(&self, id: &TranscriptionId) -> Result<bool, StoreError> {
+        let conn = self.lock();
+        transcription_deleted_or_canceled(&conn, id)
     }
 }
 
@@ -1962,6 +1997,56 @@ mod tests {
     }
 
     #[test]
+    fn mark_completed_after_delete_is_ignored() {
+        let store = SqliteStore::open_in_memory().expect("open");
+        let id = TranscriptionId::new();
+        store
+            .create_task(&id, &sample_task_spec(), Source::FileImport)
+            .expect("create");
+        store.delete_tasks(&[id]).expect("delete");
+        store
+            .mark_completed(
+                &id,
+                &[Segment {
+                    start: Millis(0),
+                    end: Millis(100),
+                    text: "late".into(),
+                    translation: String::new(),
+                }],
+            )
+            .expect("a late completion after delete must not fail the foreign key");
+        assert!(store.get_task(&id).expect("get").is_none());
+        assert!(
+            store.deleted_or_canceled(&id).expect("status"),
+            "deleted rows count as gone"
+        );
+    }
+
+    #[test]
+    fn mark_completed_after_cancel_does_not_overwrite() {
+        let store = SqliteStore::open_in_memory().expect("open");
+        let id = TranscriptionId::new();
+        store
+            .create_task(&id, &sample_task_spec(), Source::FileImport)
+            .expect("create");
+        store.mark_canceled(&id).expect("cancel");
+        store
+            .mark_completed(
+                &id,
+                &[Segment {
+                    start: Millis(0),
+                    end: Millis(100),
+                    text: "late".into(),
+                    translation: String::new(),
+                }],
+            )
+            .expect("late completion");
+        let row = store.get_task(&id).expect("get").expect("row");
+        assert_eq!(row.status, Status::Canceled);
+        assert!(store.get_segments(&id).expect("segments").is_empty());
+    }
+
+    #[test]
     fn mark_skipped_sets_status_time_and_segments() {
         let store = SqliteStore::open_in_memory().expect("open");
         let id = TranscriptionId::new();
@@ -2053,6 +2138,29 @@ mod tests {
             .expect("query")
             .expect("found");
         assert_eq!(found, queued_earlier_finishes_later);
+    }
+
+    #[test]
+    fn find_completed_by_basename_ignores_url_rows() {
+        let store = SqliteStore::open_in_memory().expect("open");
+        let mut spec = sample_task_spec();
+        spec.input = Input::Url(url::Url::parse("https://example.com/watch?v=1").expect("url"));
+        let id = TranscriptionId::new();
+        store
+            .create_task(&id, &spec, Source::UrlImport)
+            .expect("create");
+        store
+            .update_file(&id, Path::new("/tmp/media/id/clip.mp3"))
+            .expect("update file");
+        store.mark_completed(&id, &[]).expect("complete");
+
+        assert_eq!(
+            store
+                .find_completed_transcription_by_basename("clip.mp3")
+                .expect("query"),
+            None,
+            "URL rows are looked up by URL, not by the download basename"
+        );
     }
 
     #[test]

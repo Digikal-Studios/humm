@@ -131,6 +131,7 @@ fn privacy_toggles_persist_to_the_settings_file() {
         translate: services::default_test_translate(),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     });
     let settings = Arc::clone(&services.settings);
     let secrets = Arc::clone(&services.secrets);
@@ -1089,6 +1090,7 @@ fn update_chip_appears_when_available_notice_is_injected() {
         translate: services::default_test_translate(),
         llm: None,
         validate: services::default_test_validate(),
+        isolator: None,
     });
     // `Services::update_tx` is exposed exactly so a test can drive this
     // hermetically instead of racing a real network check.

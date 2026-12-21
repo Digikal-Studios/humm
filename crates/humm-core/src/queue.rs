@@ -1309,52 +1309,62 @@ impl Runner {
             let _current_guard = CurrentGuard(&*self);
             match terminal {
                 Terminal::Completed(outcome, ctx) => {
-                    if let Err(err) = self.store.mark_completed(&id, &outcome.segments) {
-                        self.store_write_failed(id, "mark_completed", &err);
+                    // Buzz drops a result that arrives after delete/cancel
+                    // (`main_window.py` `on_task_completed`).
+                    if !self.store.deleted_or_canceled(&id).unwrap_or(false) {
+                        if let Err(err) = self.store.mark_completed(&id, &outcome.segments) {
+                            self.store_write_failed(id, "mark_completed", &err);
+                        }
+                        self.emit(TaskEvent {
+                            task_id: id,
+                            kind: TaskEventKind::Completed {
+                                written: outcome.written,
+                            },
+                        });
+                        // `on_complete` hook chain (F-116/F-111/F-113, design
+                        // spec §2.1) — a no-op when no config source was
+                        // configured at all (`ctx.postproc: None`, checked
+                        // inside `run_on_complete_chain` itself). The effective
+                        // language is F-114's detected language when the
+                        // pre-transcription chain resolved one, else the task's
+                        // own choice — `PostCompleteContext::detected_language`'s
+                        // doc comment explains why the chain must see this and
+                        // not just `spec.options.language` (review fix).
+                        let chain_language = ctx.detected_language.or(spec.options.language);
+                        self.run_on_complete_chain(
+                            id,
+                            &ctx,
+                            &outcome.segments,
+                            spec.options.word_timestamps,
+                            chain_language.map(Language::code),
+                            &token,
+                        );
                     }
-                    self.emit(TaskEvent {
-                        task_id: id,
-                        kind: TaskEventKind::Completed {
-                            written: outcome.written,
-                        },
-                    });
-                    // `on_complete` hook chain (F-116/F-111/F-113, design
-                    // spec §2.1) — a no-op when no config source was
-                    // configured at all (`ctx.postproc: None`, checked
-                    // inside `run_on_complete_chain` itself). The effective
-                    // language is F-114's detected language when the
-                    // pre-transcription chain resolved one, else the task's
-                    // own choice — `PostCompleteContext::detected_language`'s
-                    // doc comment explains why the chain must see this and
-                    // not just `spec.options.language` (review fix).
-                    let chain_language = ctx.detected_language.or(spec.options.language);
-                    self.run_on_complete_chain(
-                        id,
-                        &ctx,
-                        &outcome.segments,
-                        spec.options.word_timestamps,
-                        chain_language.map(Language::code),
-                        &token,
-                    );
                 }
                 Terminal::Canceled => self.write_canceled(id),
                 Terminal::Failed(message) => {
-                    if let Err(err) = self.store.mark_failed(&id, &message) {
-                        self.store_write_failed(id, "mark_failed", &err);
+                    // Buzz `on_task_error` ignores a late failure after
+                    // delete or cancel (`main_window.py`).
+                    if !self.store.deleted_or_canceled(&id).unwrap_or(false) {
+                        if let Err(err) = self.store.mark_failed(&id, &message) {
+                            self.store_write_failed(id, "mark_failed", &err);
+                        }
+                        self.emit(TaskEvent {
+                            task_id: id,
+                            kind: TaskEventKind::Failed { message },
+                        });
                     }
-                    self.emit(TaskEvent {
-                        task_id: id,
-                        kind: TaskEventKind::Failed { message },
-                    });
                 }
                 Terminal::Skipped(segments) => {
-                    if let Err(err) = self.store.mark_skipped(&id, &segments) {
-                        self.store_write_failed(id, "mark_skipped", &err);
+                    if !self.store.deleted_or_canceled(&id).unwrap_or(false) {
+                        if let Err(err) = self.store.mark_skipped(&id, &segments) {
+                            self.store_write_failed(id, "mark_skipped", &err);
+                        }
+                        self.emit(TaskEvent {
+                            task_id: id,
+                            kind: TaskEventKind::Skipped,
+                        });
                     }
-                    self.emit(TaskEvent {
-                        task_id: id,
-                        kind: TaskEventKind::Skipped,
-                    });
                 }
             }
         }
@@ -1444,7 +1454,7 @@ impl Runner {
         // this job's behavior byte-for-byte unchanged.
         if let Some(cfg) = postproc_cfg.as_ref()
             && cfg.skip.enabled
-            && let Some(segments) = postproc::skip::check(
+            && let Some(segments) = postproc::skip::check_with_template(
                 &cfg.skip,
                 &job.input,
                 job.output.directory.as_deref(),
@@ -1453,6 +1463,7 @@ impl Runner {
                     Input::Url(url) => Some(url.as_str()),
                     Input::Path(_) => None,
                 },
+                job.output.file_name_template.as_deref(),
             )
         {
             return Terminal::Skipped(segments);

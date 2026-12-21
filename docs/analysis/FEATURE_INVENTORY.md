@@ -1,8 +1,8 @@
 # Buzz — Feature Inventory
 
-Ground truth: Buzz source at `/Users/jawad/RustroverProjects/buzz` (v1.4.5). IDs are stable and referenced by `PARITY_MATRIX.md`. Format per feature: what it does / how invoked / inputs / outputs / errors & edges / source.
+Ground truth: Buzz source at `/Users/jawad/RustroverProjects/buzz`. IDs are stable and referenced by `PARITY_MATRIX.md`. Format per feature: what it does / how invoked / inputs / outputs / errors & edges / source.
 
-Behavior target for work after this inventory is Buzz `main` `298dbf003505cf945bdfd1eb8e705348b59a5b34`. This inventory was written against v1.4.5 `aaf98634cd354be207e00cc5aaa1bfbd9e19cf22` and has not been re-read against that main commit. The feature rows below still describe the v1.4.5 tree. Known gaps are in `docs/review/ledger.md`. The CI fixture pin stays on `aaf98634`.
+Behavior target is current Buzz `main` `1a6b8895e957da7cf6a9f2b7679230e3b5495334`. This inventory was written against v1.4.5 `aaf98634cd354be207e00cc5aaa1bfbd9e19cf22`. Later rows and the review-findings pass re-read Buzz `main` where a behavior changed. Known gaps are in `docs/review/ledger.md` and `docs/review/buzz-main-gaps.md`. The CI fixture pin stays on `aaf98634`.
 
 ID blocks: F-00x app & platform · F-02x import & file transcription · F-04x backends & models · F-06x live recording · F-08x transcript viewer · F-10x preferences · F-11x plugins.
 
@@ -27,7 +27,7 @@ Queues file/URL transcriptions from the command line into the GUI app (window op
 - Source: `buzz/widgets/transcription_tasks_table_widget.py`, `buzz/widgets/main_window.py`.
 
 ### F-004 — Toolbar & menus
-Icon toolbar: Record | New File Transcription, New URL Transcription, Open Transcript, Cancel Transcription, Clear History | Update Available (hidden unless found). Enable rules by selection status (Open→COMPLETED/SKIPPED; Cancel→IN_PROGRESS/QUEUED; Clear→terminal states). File menu: Import File… (Ctrl+O), Import URL… (Ctrl+U), Import Folder…; Help menu: About, Help (online docs), Plugins…, Preferences… (Ctrl+,).
+Icon toolbar: Record | New File Transcription, New URL Transcription, Open Transcript, Cancel Transcription, Clear History | Update Available (hidden unless found). Enable rules by selection status (Open→COMPLETED/SKIPPED; Cancel→IN_PROGRESS/QUEUED; Clear→any non-empty selection; queued/running rows are canceled then deleted). File menu: Import File… (Ctrl+O), Import URL… (Ctrl+U), Import Folder…; Help menu: About, Help (online docs), Plugins…, Preferences… (Ctrl+,).
 - Source: `buzz/widgets/main_window_toolbar.py`, `buzz/widgets/menu_bar.py`.
 
 ### F-005 — Customizable keyboard shortcuts
@@ -43,7 +43,7 @@ PostHog `app_launched` event (app version, locale, platform triple) with persist
 - Source: `buzz/widgets/application.py:80-93`.
 
 ### F-008 — UI localization
-gettext domain `buzz`, **17** locales on Buzz `main` (includes `fr` and `tr_TR`), UI language selectable in Preferences (restart required), default system locale, English fallback. humm embeds all 17 as Fluent catalogs (`AVAILABLE_LOCALES`); humm-only strings without a Buzz msgid may still fall back to English inside a non-`en` catalog, and task-table status cells in `format.rs` remain hardcoded English (not routed through Fluent).
+gettext domain `buzz`, **18** locales on Buzz `main` (includes `fr`, `tr_TR`, and `ko_KR`), UI language selectable in Preferences (restart required), default system locale, English fallback. humm embeds all 18 as Fluent catalogs (`AVAILABLE_LOCALES`); humm-only strings without a Buzz msgid may still fall back to English inside a non-`en` catalog.
 - Source: `buzz/locale.py`, `buzz/locale/*/LC_MESSAGES/buzz.po`, `buzz/widgets/preferences_dialog/general_preferences_widget.py`.
 
 ### F-009 — Logging

@@ -182,8 +182,8 @@ pub struct ToolbarEnablement {
     /// Cancel Transcription: enabled iff every selected row is
     /// queued/in-progress.
     pub cancel: bool,
-    /// Clear History: enabled iff every selected row is in a terminal
-    /// status (completed/failed/canceled/skipped).
+    /// Clear History: enabled iff the selection is non-empty. Queued and
+    /// running rows are canceled and then deleted (Buzz `794d330`).
     pub clear: bool,
     /// Open Transcript: enabled iff the selection is non-empty and every
     /// selected row can be opened (completed/skipped — `can_open`,
@@ -200,13 +200,7 @@ pub fn toolbar_enablement(statuses: &[Status]) -> ToolbarEnablement {
             && statuses
                 .iter()
                 .all(|s| matches!(s, Status::InProgress | Status::Queued)),
-        clear: non_empty
-            && statuses.iter().all(|s| {
-                matches!(
-                    s,
-                    Status::Completed | Status::Failed | Status::Canceled | Status::Skipped
-                )
-            }),
+        clear: non_empty,
         open: non_empty && statuses.iter().all(|s| crate::viewer::can_open(*s)),
     }
 }
@@ -713,7 +707,7 @@ mod tests {
     fn all_queued_or_in_progress_enables_cancel_only() {
         let enablement = toolbar_enablement(&[Status::Queued, Status::InProgress]);
         assert!(enablement.cancel);
-        assert!(!enablement.clear);
+        assert!(enablement.clear);
     }
 
     #[test]
@@ -732,7 +726,7 @@ mod tests {
     fn mixed_selection_disables_both() {
         let enablement = toolbar_enablement(&[Status::Queued, Status::Completed]);
         assert!(!enablement.cancel);
-        assert!(!enablement.clear);
+        assert!(enablement.clear);
     }
 
     #[test]

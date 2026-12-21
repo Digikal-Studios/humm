@@ -96,7 +96,16 @@ pub fn timestamp_edit(
             }
             let neighbor = if idx > 0 {
                 let prev = rows[idx - 1];
-                (new_value < prev.end).then_some((prev.id, Field::End, new_value))
+                if new_value < prev.end {
+                    // Previous segment must still end after it starts
+                    // (Buzz `73950bc`).
+                    if new_value <= prev.start {
+                        return EditOutcome::Rejected;
+                    }
+                    Some((prev.id, Field::End, new_value))
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -111,7 +120,16 @@ pub fn timestamp_edit(
             }
             let neighbor = if idx + 1 < rows.len() {
                 let next = rows[idx + 1];
-                (new_value > next.start).then_some((next.id, Field::Start, new_value))
+                if new_value > next.start {
+                    // Next segment must still start before it ends
+                    // (Buzz `73950bc`).
+                    if new_value >= next.end {
+                        return EditOutcome::Rejected;
+                    }
+                    Some((next.id, Field::Start, new_value))
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -172,6 +190,32 @@ mod tests {
                 value: Millis(800),
                 neighbor: Some((1, Field::End, Millis(800)))
             }
+        );
+    }
+
+    #[test]
+    fn start_edit_at_or_before_prev_start_is_rejected() {
+        let rows = [row(1, 100, 1000), row(2, 1000, 2000)];
+        assert_eq!(
+            timestamp_edit(&rows, 1, Field::Start, Millis(100), false),
+            EditOutcome::Rejected
+        );
+        assert_eq!(
+            timestamp_edit(&rows, 1, Field::Start, Millis(50), false),
+            EditOutcome::Rejected
+        );
+    }
+
+    #[test]
+    fn end_edit_at_or_after_next_end_is_rejected() {
+        let rows = [row(1, 0, 1000), row(2, 1000, 2000)];
+        assert_eq!(
+            timestamp_edit(&rows, 0, Field::End, Millis(2000), false),
+            EditOutcome::Rejected
+        );
+        assert_eq!(
+            timestamp_edit(&rows, 0, Field::End, Millis(2500), false),
+            EditOutcome::Rejected
         );
     }
 

@@ -2655,6 +2655,7 @@ dependencies = [
  "ctrlc",
  "flume",
  "humm-core",
+ "humm-dfn",
  "humm-diarize",
  "humm-media",
  "humm-store",

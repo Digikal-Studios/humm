@@ -55,6 +55,13 @@ const NOTO_SC_KEY: &str = "noto-sc";
 /// runtime file dependency, no missing-file failure mode to handle.
 const NOTO_SC_BYTES: &[u8] = include_bytes!("../assets/fonts/NotoSansSC-Regular.otf");
 
+/// Family key for the Korean fallback. Noto Sans SC has no Hangul syllables.
+const NOTO_KR_KEY: &str = "noto-kr";
+
+/// Bundled Noto Sans KR bytes (same notofonts Sans2.004 SubsetOTF release as
+/// the SC cut). SHA-256 `69975a0ac8472717870aefeab0a4d52739308d90856b9955313b2ad5e0148d68`.
+const NOTO_KR_BYTES: &[u8] = include_bytes!("../assets/fonts/NotoSansKR-Regular.otf");
+
 /// Builds the [`FontDefinitions`] [`install`] applies: egui's own defaults
 /// (`FontDefinitions::default()`), plus Noto Sans SC inserted under the
 /// `"noto-sc"` key and appended — never prepended — to both
@@ -67,13 +74,22 @@ pub fn definitions() -> FontDefinitions {
         NOTO_SC_KEY.to_owned(),
         Arc::new(FontData::from_static(NOTO_SC_BYTES)),
     );
+    fonts.font_data.insert(
+        NOTO_KR_KEY.to_owned(),
+        Arc::new(FontData::from_static(NOTO_KR_BYTES)),
+    );
 
     for family in [FontFamily::Proportional, FontFamily::Monospace] {
         fonts
             .families
-            .entry(family)
+            .entry(family.clone())
             .or_default()
             .push(NOTO_SC_KEY.to_owned());
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .push(NOTO_KR_KEY.to_owned());
     }
     // Hack covers symbols the other bundled faces lack, including the
     // speed-menu ▾. Append it so those glyphs resolve without a system font.
@@ -122,6 +138,19 @@ mod tests {
         }
     }
 
+    /// Korean UI strings need Hangul. The SC cut has none of these syllables.
+    #[test]
+    fn hangul_glyphs_resolve() {
+        let font = FontRef::try_from_slice(NOTO_KR_BYTES).expect("bundled KR font must parse");
+        for c in ['환', '경', '설', '정', '한', '국', '어'] {
+            assert_ne!(
+                font.glyph_id(c).0,
+                0,
+                "expected a resolvable Hangul glyph for {c:?}, got .notdef (glyph id 0)"
+            );
+        }
+    }
+
     /// `definitions()` appends `"noto-sc"` (never first) in both families'
     /// fallback chains. Proportional may also carry Hack after it so symbols
     /// such as ▾ still resolve.
@@ -133,6 +162,10 @@ mod tests {
             fonts.font_data.contains_key(NOTO_SC_KEY),
             "font_data must carry the noto-sc entry"
         );
+        assert!(
+            fonts.font_data.contains_key(NOTO_KR_KEY),
+            "font_data must carry the noto-kr entry"
+        );
 
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
             let chain = fonts
@@ -142,6 +175,10 @@ mod tests {
             assert!(
                 chain.iter().any(|name| name == NOTO_SC_KEY),
                 "{family:?} must include the noto-sc fallback, got {chain:?}"
+            );
+            assert!(
+                chain.iter().any(|name| name == NOTO_KR_KEY),
+                "{family:?} must include the noto-kr fallback, got {chain:?}"
             );
             assert_ne!(
                 chain.first().map(String::as_str),

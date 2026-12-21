@@ -95,6 +95,7 @@ locale-name-de-de = ドイツ語
 locale-name-es-es = スペイン語
 locale-name-it-it = イタリア語
 locale-name-ja-jp = 日本語
+locale-name-ko-kr = 韓国語
 locale-name-lv-lv = ラトビア語
 locale-name-pl-pl = ポーランド語
 locale-name-pt-br = ポルトガル語（ブラジル）

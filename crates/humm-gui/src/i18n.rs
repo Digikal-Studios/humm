@@ -6,17 +6,13 @@
 //! things:
 //!
 //! - [`AVAILABLE_LOCALES`]: the registry of embedded catalogs — `en_US` plus
-//!   the `ca_ES`/`da_DK`/`nl`/`fr`/`de_DE`/`es_ES`/`it_IT`/`ja_JP`/`lv_LV`/
+//!   the `ca_ES`/`da_DK`/`nl`/`fr`/`de_DE`/`es_ES`/`it_IT`/`ja_JP`/`ko_KR`/`lv_LV`/
 //!   `pl_PL`/`pt_BR`/`ru`/`tr_TR`/`uk_UA`/`zh_CN`/`zh_TW` set (F-008b,
 //!   design spec §9.2), in Buzz's own `ui_locales` order (see
 //!   `general_preferences_widget.py` — dict order is `en_US, ca_ES, da_DK,
-//!   nl, fr, de_DE, es_ES, it_IT, ja_JP, lv_LV, pl_PL, pt_BR, ru, tr_TR,
-//!   uk_UA, zh_CN, zh_TW`). HUM-28 ports `fr` and `tr_TR` (Buzz `9775971` /
-//!   `95c91e4`) so all 17 of Buzz `main`'s locales are embedded; a future
-//!   Buzz-side locale addition would still be the same one-array-element +
-//!   one-`include_str!` + one-catalog-file shape, and the per-locale
-//!   completeness tests at the bottom of this module would pick it up
-//!   automatically.
+//!   nl, fr, de_DE, es_ES, it_IT, ja_JP, ko_KR, lv_LV, pl_PL, pt_BR, ru, tr_TR,
+//!   uk_UA, zh_CN, zh_TW`). HUM-28 ports `fr` and `tr_TR`; `ko_KR` follows
+//!   Buzz `36daad8`. All 18 of Buzz `main`'s locales are embedded.
 //! - [`negotiate`]/[`negotiate_in`]: Buzz's own gettext fallback chain
 //!   (`buzz/locale.py:15-21`) reimplemented over the registry — exact code
 //!   match, then language-prefix match, then `en_US`.
@@ -44,8 +40,8 @@ use humm_core::settings::Settings;
 /// One embedded UI-locale catalog: a Buzz locale code, the BCP-47 language
 /// tag Fluent/`unic-langid` needs, and the catalog source itself.
 ///
-/// Buzz's own vocabulary is the 17 codes in `ui_locales`
-/// (`general_preferences_widget.py`, including `fr` and `tr_TR`) — humm's
+/// Buzz's own vocabulary is the 18 codes in `ui_locales`
+/// (`general_preferences_widget.py`, including `fr`, `tr_TR`, and `ko_KR`) — humm's
 /// registry uses the same codes as its wire values (parity with
 /// `settings.ui.locale`).
 #[derive(Clone, Copy)]
@@ -105,6 +101,9 @@ const IT_FTL: &str = include_str!("../assets/i18n/it/humm.ftl");
 /// The embedded Japanese catalog source (F-008b, M8 Task 14).
 const JA_FTL: &str = include_str!("../assets/i18n/ja/humm.ftl");
 
+/// The embedded Korean catalog source (F-008b, Buzz `36daad8`).
+const KO_FTL: &str = include_str!("../assets/i18n/ko/humm.ftl");
+
 /// The embedded Latvian catalog source (F-008b, M8 Task 15).
 const LV_FTL: &str = include_str!("../assets/i18n/lv/humm.ftl");
 
@@ -136,14 +135,12 @@ const ZH_CN_FTL: &str = include_str!("../assets/i18n/zh-CN/humm.ftl");
 /// own header comment for the full note.
 const ZH_TW_FTL: &str = include_str!("../assets/i18n/zh-TW/humm.ftl");
 
-/// The locale registry: every catalog embedded into this binary — all 17 of
+/// The locale registry: every catalog embedded into this binary — all 18 of
 /// Buzz `main`'s `ui_locales` codes (F-008b), listed in Buzz's own dict order
 /// (`general_preferences_widget.py`), which is also the order the Preferences
-/// language combo renders. HUM-28 adds `fr` and `tr_TR` after M8 Task 15's
-/// `lv_LV`/`uk_UA`/`zh_TW`; this module's per-locale completeness tests
-/// iterate this array, so any future entry (a hypothetical new Buzz locale)
-/// would still be covered the moment it lands, the same one-array-element +
-/// one-`include_str!` + one-catalog-file shape as every locale added so far.
+/// language combo renders. HUM-28 adds `fr` and `tr_TR`; `ko_KR` follows
+/// Buzz `36daad8`. This module's per-locale completeness tests iterate this
+/// array, so any future entry would still be covered the moment it lands.
 ///
 /// Index `0` is always `en_US` — both [`negotiate_in`]'s final fallback and
 /// [`ACTIVE_LOCALE_INDEX`]'s initial value depend on that.
@@ -208,6 +205,11 @@ pub static AVAILABLE_LOCALES: &[LocaleEntry] = &[
         ftl: JA_FTL,
     },
     LocaleEntry {
+        buzz_code: "ko_KR",
+        langid: "ko-KR",
+        ftl: KO_FTL,
+    },
+    LocaleEntry {
         buzz_code: "lv_LV",
         langid: "lv-LV",
         ftl: LV_FTL,
@@ -268,6 +270,7 @@ pub fn all_keys_used() -> &'static [&'static str] {
         "locale-name-es-es",
         "locale-name-it-it",
         "locale-name-ja-jp",
+        "locale-name-ko-kr",
         "locale-name-lv-lv",
         "locale-name-pl-pl",
         "locale-name-pt-br",
@@ -1586,15 +1589,15 @@ mod tests {
 
     // -- registry order (F-008b, M8 Task 13 review fix) --------------------------
 
-    /// Buzz's own `ui_locales` dict order, in full — all 17 codes
-    /// (`general_preferences_widget.py`, including `fr` and `tr_TR`),
+    /// Buzz's own `ui_locales` dict order, in full — all 18 codes
+    /// (`general_preferences_widget.py`, including `fr`, `tr_TR`, and `ko_KR`),
     /// independent of which of them humm currently embeds.
     /// [`AVAILABLE_LOCALES`]'s own order must always be a *subsequence* of
     /// this: a locale not yet ported is simply absent, but any locale that
     /// *is* embedded must appear in the same relative order it holds here.
     const BUZZ_UI_LOCALES_ORDER: &[&str] = &[
-        "en_US", "ca_ES", "da_DK", "nl", "fr", "de_DE", "es_ES", "it_IT", "ja_JP", "lv_LV",
-        "pl_PL", "pt_BR", "ru", "tr_TR", "uk_UA", "zh_CN", "zh_TW",
+        "en_US", "ca_ES", "da_DK", "nl", "fr", "de_DE", "es_ES", "it_IT", "ja_JP", "ko_KR",
+        "lv_LV", "pl_PL", "pt_BR", "ru", "tr_TR", "uk_UA", "zh_CN", "zh_TW",
     ];
 
     /// Pins [`AVAILABLE_LOCALES`]'s relative order against Buzz's real
@@ -1798,6 +1801,7 @@ mod tests {
             ("es_ES", "Preferencias"),
             ("it_IT", "Preferenze"),
             ("ja_JP", "設定"),
+            ("ko_KR", "환경설정"),
             ("lv_LV", "Iestatījumi"),
             ("pl_PL", "Ustawienia"),
             ("pt_BR", "Preferências"),

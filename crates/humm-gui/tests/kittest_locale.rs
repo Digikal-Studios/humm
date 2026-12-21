@@ -143,10 +143,10 @@ fn general_harness(
     )
 }
 
-/// The UI-language combo lists exactly [`i18n::AVAILABLE_LOCALES`] (F-008b,
-/// complete as of HUM-28: `en_US`/`ca_ES`/`da_DK`/`nl`/`fr`/`de_DE`/`es_ES`/
-/// `it_IT`/`ja_JP`/`lv_LV`/`pl_PL`/`pt_BR`/`ru`/`tr_TR`/`uk_UA`/`zh_CN`/
-/// `zh_TW` -- all 17 of Buzz `main`'s `ui_locales` codes) and selecting an
+/// The UI-language combo lists exactly [`i18n::AVAILABLE_LOCALES`] (F-008b:
+/// `en_US`/`ca_ES`/`da_DK`/`nl`/`fr`/`de_DE`/`es_ES`/
+/// `it_IT`/`ja_JP`/`ko_KR`/`lv_LV`/`pl_PL`/`pt_BR`/`ru`/`tr_TR`/`uk_UA`/`zh_CN`/
+/// `zh_TW` -- all 18 of Buzz `main`'s `ui_locales` codes) and selecting an
 /// entry persists `ui.locale` (live apply -- design spec ledger #L10).
 /// Driving a `ComboBox`
 /// selection by simulated click has no kittest precedent in this workspace
@@ -166,9 +166,9 @@ fn language_combo_lists_available_locales_and_persists() {
     let _locale_guard = i18n::lock_locale_for_test();
     assert_eq!(
         i18n::AVAILABLE_LOCALES.len(),
-        17,
-        "F-008b embeds all 17 Buzz main ui_locales codes (HUM-28 added fr \
-         and tr_TR): en_US/ca_ES/da_DK/nl/fr/de_DE/es_ES/it_IT/ja_JP/lv_LV/\
+        18,
+        "F-008b embeds all 18 Buzz main ui_locales codes (HUM-28 added fr \
+         and tr_TR; ko_KR follows Buzz 36daad8): en_US/ca_ES/da_DK/nl/fr/de_DE/es_ES/it_IT/ja_JP/ko_KR/lv_LV/\
          pl_PL/pt_BR/ru/tr_TR/uk_UA/zh_CN/zh_TW"
     );
 

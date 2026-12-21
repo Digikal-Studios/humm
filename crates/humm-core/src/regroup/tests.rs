@@ -424,13 +424,28 @@ fn algo_from_env_or_delegates_to_override_of_current_env() {
 // ------------------------------------------------------------- ms round trip -
 
 #[test]
-fn ms_round_trip_truncates_toward_zero() {
-    // int((29/100)*100) == 28 (fake-seconds truncation quirk). A single-segment
-    // no-op regroup exposes the round trip.
+fn ms_round_trip_rounds_half_even() {
+    // round((29/1000)*1000) restores 29. A single-segment no-op regroup
+    // exposes the round trip (Buzz `4706c10`).
     let out = regroup_segments(&[seg(29, 57, "solo")], None, "").unwrap();
     assert_eq!(out.len(), 1);
-    assert_eq!(out[0].start, Millis(28));
-    assert_eq!(out[0].end, Millis(56));
+    assert_eq!(out[0].start, Millis(29));
+    assert_eq!(out[0].end, Millis(57));
+}
+
+#[test]
+fn merge_by_gap_uses_real_seconds_like_buzz() {
+    // Buzz `test_transcription_worker_merges_segments_closer_than_gap`:
+    // 150 ms is below the 0.2 s merge gap once times are `ms / 1000`.
+    let out = regroup_segments(
+        &[seg(40, 1000, "Bien."), seg(1150, 2000, "Venue.")],
+        None,
+        "mg=0.2",
+    )
+    .unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].start, Millis(40));
+    assert_eq!(out[0].end, Millis(2000));
 }
 
 #[test]

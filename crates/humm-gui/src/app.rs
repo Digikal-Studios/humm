@@ -871,10 +871,8 @@ impl HummApp {
     /// `Self::queue` field's own doc for why). Panics if called after the
     /// queue was taken for shutdown, mirroring `Services::queue`'s own
     /// contract exactly.
-    fn queue(&self) -> &QueueHandle {
-        self.queue
-            .as_deref()
-            .expect("HummApp::queue called after the queue was taken for shutdown")
+    fn queue(&self) -> Option<&QueueHandle> {
+        self.queue.as_deref()
     }
 
     /// Re-derives the `[folder_watch]` settings snapshot and starts/
@@ -1051,7 +1049,9 @@ impl HummApp {
             SheetOutcome::Run { specs, sticky } => {
                 self.persist_sticky_prefs(&sticky);
                 for (id, spec, source) in specs {
-                    self.queue().enqueue(id, spec, source);
+                    if let Some(queue) = self.queue() {
+                        queue.enqueue(id, spec, source);
+                    }
                 }
             }
             SheetOutcome::Cancelled { sticky } => self.persist_sticky_prefs(&sticky),
@@ -1325,16 +1325,9 @@ impl HummApp {
     /// unchanged in that case (the rows are still there — because they're
     /// still in the store).
     ///
-    /// Re-checks the terminal-status gate here too (the same
-    /// `toolbar_enablement(..).clear` rule `handle_clear_selected` already
-    /// checked before ever opening the confirm modal) — defense in depth:
-    /// the modal is open for as long as the user takes to click Ok/Cancel,
-    /// and task events keep flowing into `TasksVm` regardless of whether a
-    /// modal is up, so a selected row could in principle transition to a
-    /// non-terminal status in that window. Failing the gate silently
-    /// aborts the delete (nothing selected is safe to delete anymore) —
-    /// no toast, matching `handle_clear_selected`'s own silent-ignore
-    /// contract for a gate that fails.
+    /// Re-checks that the selection is still non-empty (Buzz `794d330`).
+    /// Queued and running rows are canceled, then every selected row is
+    /// deleted.
     fn apply_clear_confirmed(&mut self, now: Instant) {
         if !toolbar_enablement(&self.tasks.selected_statuses()).clear {
             return;
@@ -1342,6 +1335,19 @@ impl HummApp {
         let ids: Vec<TranscriptionId> = self.tasks.selection().iter().copied().collect();
         if ids.is_empty() {
             return;
+        }
+        let active: Vec<TranscriptionId> = self
+            .tasks
+            .sorted_rows()
+            .iter()
+            .filter(|row| ids.contains(&row.id))
+            .filter(|row| matches!(row.status, Status::InProgress | Status::Queued))
+            .map(|row| row.id)
+            .collect();
+        if let Some(queue) = self.queue.as_deref() {
+            for id in active {
+                queue.cancel(id);
+            }
         }
         match self.services.store.delete_tasks(&ids) {
             Ok(_) => self.tasks.remove(&ids),
@@ -1373,7 +1379,7 @@ impl HummApp {
             match action {
                 TableAction::ClearSelected => self.handle_clear_selected(),
                 TableAction::OpenSelected => self.handle_open_selected(now),
-                TableAction::Retry(id) => self.handle_retry(id, now),
+                TableAction::Retry(id) => self.handle_retry_selection(id, now),
                 TableAction::Rename(id) => self.open_rename_dialog(id),
                 TableAction::Notes(id) => self.open_notes_dialog(id),
                 TableAction::ShowError(id) => self.open_failed_detail(id),
@@ -1399,18 +1405,16 @@ impl HummApp {
             .filter(|row| matches!(row.status, Status::InProgress | Status::Queued))
             .map(|row| row.id)
             .collect();
-        for id in ids {
-            self.queue().cancel(id);
+        if let Some(queue) = self.queue() {
+            for id in ids {
+                queue.cancel(id);
+            }
         }
     }
 
-    /// Toolbar "Clear History" / ⌘S / Delete key: gates to a non-empty,
-    /// all-terminal-status selection (the same rule
-    /// [`toolbar_enablement`] uses to gray out the toolbar button) and, if
-    /// it passes, opens the confirm modal. A selection that fails the gate
-    /// is silently ignored on every path, including the Delete key —
-    /// deviation §6.2: Buzz's own Delete-key handler bypasses this gate
-    /// (a defect, not ported).
+    /// Toolbar "Clear History" / ⌘S / Delete key: enabled for any non-empty
+    /// selection (Buzz `794d330`). Queued and running rows are canceled
+    /// when the confirm is accepted, then every selected row is deleted.
     fn handle_clear_selected(&mut self) {
         if toolbar_enablement(&self.tasks.selected_statuses()).clear {
             self.action_state.clear_confirm_open = true;
@@ -1431,6 +1435,29 @@ impl HummApp {
     /// "Could not restart: saved options are unavailable" — the row is left
     /// exactly as it was (still failed/canceled/skipped, retryable again
     /// later).
+    ///
+    /// Context-menu Restart restarts every selected failed/canceled/skipped
+    /// row (Buzz `e6d3931`). Right-click selects an unselected row first.
+    fn handle_retry_selection(&mut self, clicked: TranscriptionId, now: Instant) {
+        let mut ids: Vec<TranscriptionId> = self
+            .tasks
+            .sorted_rows()
+            .iter()
+            .filter(|row| self.tasks.selection().contains(&row.id))
+            .filter(|row| retry_allowed(row.status))
+            .map(|row| row.id)
+            .collect();
+        ids.sort();
+        ids.dedup();
+        if ids.is_empty() {
+            self.handle_retry(clicked, now);
+            return;
+        }
+        for id in ids {
+            self.handle_retry(id, now);
+        }
+    }
+
     fn handle_retry(&mut self, id: TranscriptionId, now: Instant) {
         let Some(row) = self.tasks.sorted_rows().iter().find(|row| row.id == id) else {
             return;
@@ -1446,7 +1473,11 @@ impl HummApp {
             Err(err) => Err(err),
         };
         match spec {
-            Ok(Some(spec)) => self.queue().retry(id, spec),
+            Ok(Some(spec)) => {
+                if let Some(queue) = self.queue() {
+                    queue.retry(id, spec);
+                }
+            }
             Ok(None) | Err(_) => {
                 self.push_error_toast(tr("retry-error-unavailable"), now);
             }
@@ -4732,6 +4763,7 @@ mod shutdown_tests {
             translate: services::default_test_translate(),
             llm: None,
             validate: services::default_test_validate(),
+            isolator: None,
         });
 
         let id = TranscriptionId::new();
@@ -4740,7 +4772,10 @@ mod shutdown_tests {
             options: TranscriptionOptions::default(),
             output: OutputSpec::default(),
         };
-        services.queue().enqueue(id, spec, Source::FileImport);
+        services
+            .queue()
+            .expect("queue present")
+            .enqueue(id, spec, Source::FileImport);
 
         entered_rx
             .recv_timeout(Duration::from_secs(10))
@@ -4825,6 +4860,7 @@ mod crash_recovery_tests {
             translate: services::default_test_translate(),
             llm: None,
             validate: services::default_test_validate(),
+            isolator: None,
         });
         HummApp::new_for_test(services)
     }

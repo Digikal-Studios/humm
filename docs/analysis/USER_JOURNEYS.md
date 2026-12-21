@@ -63,7 +63,7 @@ Step-by-step narratives of what the user does and sees, launch → outcome, from
 
 1. Restart app → history intact; anything mid-flight shows CANCELED (never auto-resumed ⚠).
 2. Context menu → Restart Transcription on failed/canceled/skipped rows. ⚠ Restart silently loses initial prompt / LLM options / API token (not persisted in DB) — a real parity trap.
-3. Clear History removes selected terminal rows (confirm dialog). ⚠ Ctrl+S ("Clear History") is a surprising binding.
+3. Clear History cancels any selected queued or running rows, then deletes the selection (confirm dialog). ⚠ Ctrl+S ("Clear History") is a surprising binding.
 
 ## J-11: Customize the app
 

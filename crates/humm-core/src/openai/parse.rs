@@ -37,11 +37,8 @@ pub fn response_format_for(api_model: &str) -> &'static str {
 /// its whisper.cpp-server word-merge algorithm.
 ///
 /// `offset_ms` is added to every timestamp produced from `seconds * 1000`
-/// paths (chunked large-file transcription's chunk offset, Buzz `:177`),
-/// **including** inside the whisper.cpp branch -- a deliberate deviation
-/// from Buzz, whose whisper.cpp branch never references `offset_ms`
-/// (`:250-268`); see that branch's own doc comment for the citation and
-/// fix rationale.
+/// paths (chunked large-file transcription's chunk offset), including the
+/// whisper.cpp word branch (Buzz `578426d`).
 ///
 /// # Errors
 ///
@@ -128,6 +125,7 @@ fn is_whisper_cpp_segment(segment: &Value) -> bool {
     segment.get("tokens").is_some()
         && segment.get("avg_logprob").is_some()
         && segment.get("no_speech_prob").is_some()
+        && segment.get("words").is_some_and(|words| !words.is_null())
 }
 
 /// The standard (non-whisper.cpp) word-timestamps path (`:270-279`): one
@@ -136,6 +134,17 @@ fn is_whisper_cpp_segment(segment: &Value) -> bool {
 fn parse_standard_words(segments: &[Value], offset_ms: i64) -> Vec<Segment> {
     let mut result = Vec::new();
     for segment in segments {
+        // No word timings (gpt-4o, or OpenAI segments without `words`):
+        // keep the segment text (Buzz `578426d`).
+        if segment.get("words").is_none_or(Value::is_null) {
+            result.push(Segment {
+                start: Millis(scaled_ms(num_or(segment, "start", 0.0), offset_ms)),
+                end: Millis(scaled_ms(num_or(segment, "end", 0.0), offset_ms)),
+                text: str_or(segment, "text", ""),
+                translation: String::new(),
+            });
+            continue;
+        }
         for word in words_of(segment) {
             let start = num_or(word, "start", 0.0);
             let end = num_or(word, "end", 0.0);
@@ -157,24 +166,9 @@ fn parse_standard_words(segments: &[Value], offset_ms: i64) -> Vec<Segment> {
 /// #1798), so Buzz re-merges them into text-run segments via a byte
 /// buffer.
 ///
-/// **`offset_ms` is applied here, unlike Buzz.** Buzz's `append_segment`
-/// call sites at `:250-268` never reference `offset_ms` (unlike the
-/// standard-word and no-word-timestamps paths at `:275-276` and
-/// `:283-284`, which do): every `append_segment(result_segments,
-/// txt_buffer, txt_start, txt_end)` call in that range passes only the raw
-/// centisecond `txt_start`/`txt_end`, and `append_segment` itself
-/// (`:19-36`) never adds `offset_ms` either. This is an accidental defect
-/// in Buzz, not a deliberate choice -- whisper.cpp-server responses are
-/// the only source that hits this branch, and Buzz's chunked-transcription
-/// offset (`:177`) silently fails to apply to them, so a >25 MiB file
-/// transcribed with word timestamps against a whisper.cpp-style server has
-/// every chunk after the first land back at the start of the timeline.
-/// House precedent is to fix accidental upstream corruption rather than
-/// port it byte-faithfully (F-026's unported delete-gate bypass, ADR-016's
-/// `--no-playlist`), so this port applies `offset_ms` to
-/// [`append_segment`]'s output after the centisecond `* 10` conversion,
-/// deviating from Buzz on purpose. See deviation ledger item 16
-/// (`docs/superpowers/specs/2026-07-24-m6-cloud-api-llm-design.md` §11).
+/// Word times are seconds. Buzz `578426d` converts them with
+/// `round(word.start * 1000 + offset_ms)`, the same rounding as the other
+/// OpenAI timestamp paths.
 ///
 /// `txt_buffer`/`txt_start`/`txt_end` are deliberately **not** reset
 /// between segments (Buzz declares them once, before the outer `for
@@ -227,8 +221,7 @@ fn parse_whisper_cpp_words(segments: &[Value], offset_ms: i64) -> Vec<Segment> {
 /// Ports `append_segment` (`:19-36`) exactly, plus one deliberate
 /// deviation: an empty buffer is a no-op success (nothing to append, not
 /// an error); a non-empty buffer that decodes as UTF-8 is pushed as a
-/// [`Segment`] (centiseconds `* 10` to ms, **then `offset_ms` added** --
-/// unlike Buzz, see [`parse_whisper_cpp_words`]'s doc comment for why);
+/// [`Segment`] (`round(seconds * 1000 + offset_ms)`, Buzz `578426d`);
 /// a non-empty buffer that fails to decode returns `false` **without
 /// mutating `result` or `txt`** -- the caller's control flow (not this
 /// function) decides whether to keep accumulating into the same buffer,
@@ -237,8 +230,8 @@ fn parse_whisper_cpp_words(segments: &[Value], offset_ms: i64) -> Vec<Segment> {
 fn append_segment(
     result: &mut Vec<Segment>,
     txt: &[u8],
-    start_centis: f64,
-    end_centis: f64,
+    start_secs: f64,
+    end_secs: f64,
     offset_ms: i64,
 ) -> bool {
     if txt.is_empty() {
@@ -248,8 +241,8 @@ fn append_segment(
     match std::str::from_utf8(txt) {
         Ok(text) => {
             result.push(Segment {
-                start: Millis((start_centis * 10.0) as i64 + offset_ms),
-                end: Millis((end_centis * 10.0) as i64 + offset_ms),
+                start: Millis(scaled_ms(start_secs, offset_ms)),
+                end: Millis(scaled_ms(end_secs, offset_ms)),
                 text: text.to_string(),
                 translation: String::new(),
             });
@@ -296,16 +289,10 @@ fn str_or(obj: &Value, key: &str, default: &str) -> String {
         .to_string()
 }
 
-/// `int(seconds * 1000 + offset_ms)` ported literally, operator order
-/// included: Python's `int()` truncates toward zero (`f64::trunc` here),
-/// and it is applied to the **whole sum**, not to `seconds * 1000` alone
-/// (`openai_whisper_api_file_transcriber.py:275-276,283-284`). The
-/// distinction matters when `seconds` is negative and adding `offset_ms`
-/// flips the sum's sign: truncating before vs. after the addition can
-/// differ by up to 1ms in that case, since "toward zero" means opposite
-/// directions on either side of zero.
+/// `round(seconds * 1000 + offset_ms)` (Buzz `549fd98`). Python's builtin
+/// `round` is half-to-even, applied to the whole sum.
 fn scaled_ms(seconds: f64, offset_ms: i64) -> i64 {
-    (seconds * 1000.0 + offset_ms as f64).trunc() as i64
+    crate::resize::round_half_even(seconds * 1000.0 + offset_ms as f64)
 }
 
 #[cfg(test)]
@@ -337,7 +324,7 @@ mod tests {
     // -- resolve_segments / no-word-timestamps path --------------------------
 
     #[test]
-    fn verbose_json_basic_two_segments_truncates_fractional_seconds() {
+    fn verbose_json_basic_two_segments_rounds_fractional_seconds() {
         let body = json!({
             "segments": [
                 {"start": 1.9995, "end": 3.0, "text": "first"},
@@ -348,8 +335,8 @@ mod tests {
         let segments = parse_response(&body, 0, false).expect("parses");
 
         assert_eq!(segments.len(), 2);
-        // 1.9995 * 1000 = 1999.5 -- truncates to 1999, *not* rounds to 2000.
-        assert_eq!(segments[0].start, Millis(1999));
+        // 1.9995 * 1000 = 1999.5 -- rounds half-to-even to 2000.
+        assert_eq!(segments[0].start, Millis(2000));
         assert_eq!(segments[0].end, Millis(3000));
         assert_eq!(segments[0].text, "first");
         assert_eq!(segments[0].translation, "");
@@ -371,40 +358,31 @@ mod tests {
     }
 
     #[test]
-    fn negative_start_truncates_toward_zero() {
+    fn negative_start_rounds_half_even() {
         let body = json!({
             "segments": [{"start": -0.5, "end": 0.0, "text": "hi"}]
         });
 
         let segments = parse_response(&body, 0, false).expect("parses");
 
-        // Python: int(-0.5 * 1000) == -500 (truncation toward zero, not
-        // floor -- floor would give -500 too here, but the point this
-        // pins is that it's *not* -1000 from a floor-style round-down).
+        // Python: round(-0.5 * 1000) == -500.
         assert_eq!(segments[0].start, Millis(-500));
     }
 
     #[test]
-    fn scaled_ms_adds_before_truncating_not_after() {
+    fn scaled_ms_adds_before_rounding_not_after() {
         // Pins the operator order from `scaled_ms`'s own doc comment:
         // Buzz computes `int(seconds * 1000 + offset_ms)`, i.e. the sum is
-        // truncated as a whole, not `int(seconds * 1000) + offset_ms`.
-        // `start` here is -0.0005s, i.e. -0.5ms once scaled -- a value
-        // with a fractional millisecond so the two orders can actually
-        // diverge (an integral `seconds * 1000` like -500 wouldn't show
-        // anything: trunc is a no-op on it either way). The naive
-        // "truncate first" order gives `trunc(-0.5) + 30000 == 0 + 30000
-        // == 30000`; Buzz's actual order gives `trunc(-0.5 + 30000) ==
-        // trunc(29999.5) == 29999` -- one less, because "-0.5" truncates
-        // toward zero from *below* zero while "29999.5" truncates toward
-        // zero from *above* it.
+        // rounded as a whole, not `round(seconds * 1000) + offset_ms`.
+        // `start` here is -0.0005s, i.e. -0.5ms once scaled. Buzz's order
+        // is `round(-0.5 + 30000) == round(29999.5) == 30000` (half-to-even).
         let body = json!({
             "segments": [{"start": -0.0005, "end": 0.0, "text": "hi"}]
         });
 
         let segments = parse_response(&body, 30_000, false).expect("parses");
 
-        assert_eq!(segments[0].start, Millis(29_999));
+        assert_eq!(segments[0].start, Millis(30_000));
     }
 
     #[test]
@@ -472,6 +450,35 @@ mod tests {
         assert_eq!(segments[1].text, "world");
     }
 
+    #[test]
+    fn word_timestamps_keep_text_when_response_has_no_words() {
+        let body = json!({"text": "Bonjour le monde"});
+        let segments = parse_response(&body, 60_000, true).expect("parses");
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].start, Millis(60_000));
+        assert_eq!(segments[0].end, Millis(60_000));
+        assert_eq!(segments[0].text, "Bonjour le monde");
+    }
+
+    #[test]
+    fn openai_segments_without_words_are_not_read_as_whisper_cpp() {
+        let body = json!({
+            "segments": [{
+                "text": " Hello world",
+                "start": 0.5,
+                "end": 2.58,
+                "tokens": [2425, 1002],
+                "avg_logprob": -0.3,
+                "no_speech_prob": 0.01
+            }]
+        });
+        let segments = parse_response(&body, 0, true).expect("parses");
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].start, Millis(500));
+        assert_eq!(segments[0].end, Millis(2580));
+        assert_eq!(segments[0].text, " Hello world");
+    }
+
     // -- whisper.cpp word-merge branch ---------------------------------------
 
     fn wcpp_segment(words: Value) -> Value {
@@ -484,16 +491,17 @@ mod tests {
     }
 
     #[test]
-    fn wcpp_branch_merges_words_into_text_runs_with_centisecond_times() {
+    fn wcpp_branch_merges_words_into_text_runs_with_second_times() {
         // "Hello" (no leading space -- first token of the segment) then
         // " wor" + "ld" merge into " world" (continuation tokens, no
         // leading space), then " next" starts a new run.
+        // whisper.cpp server word times are seconds (Buzz `578426d`).
         let body = json!({
             "segments": [wcpp_segment(json!([
-                {"word": "Hello", "start": 0, "end": 30},
-                {"word": " wor", "start": 30, "end": 50},
-                {"word": "ld", "start": 50, "end": 70},
-                {"word": " next", "start": 70, "end": 100},
+                {"word": "Hello", "start": 0.0, "end": 0.3},
+                {"word": " wor", "start": 0.3, "end": 0.5},
+                {"word": "ld", "start": 0.5, "end": 0.7},
+                {"word": " next", "start": 0.7, "end": 1.0},
             ]))]
         });
 
@@ -502,21 +510,21 @@ mod tests {
         assert_eq!(segments.len(), 3);
         assert_eq!(segments[0].text, "Hello");
         assert_eq!(segments[0].start, Millis(0));
-        assert_eq!(segments[0].end, Millis(300)); // 30 centis * 10
+        assert_eq!(segments[0].end, Millis(300));
         assert_eq!(segments[1].text, " world");
         assert_eq!(segments[1].start, Millis(300));
-        assert_eq!(segments[1].end, Millis(700)); // 70 centis * 10
+        assert_eq!(segments[1].end, Millis(700));
         assert_eq!(segments[2].text, " next");
         assert_eq!(segments[2].start, Millis(700));
-        assert_eq!(segments[2].end, Millis(1000)); // 100 centis * 10
+        assert_eq!(segments[2].end, Millis(1000));
     }
 
     #[test]
     fn wcpp_branch_comma_arm_appends_comma_then_flushes_and_strips() {
         let body = json!({
             "segments": [wcpp_segment(json!([
-                {"word": "Hi", "start": 0, "end": 20},
-                {"word": ", there", "start": 20, "end": 50},
+                {"word": "Hi", "start": 0.0, "end": 0.2},
+                {"word": ", there", "start": 0.2, "end": 0.5},
             ]))]
         });
 
@@ -536,7 +544,7 @@ mod tests {
     fn wcpp_branch_empty_word_and_empty_buffer_flush_is_a_no_op() {
         let body = json!({
             "segments": [wcpp_segment(json!([
-                {"word": "", "start": 0, "end": 10},
+                {"word": "", "start": 0.0, "end": 0.1},
             ]))]
         });
 
@@ -549,20 +557,12 @@ mod tests {
     }
 
     #[test]
-    fn wcpp_branch_applies_offset_ms_unlike_buzz() {
-        // Deviation from Buzz: Buzz's whisper.cpp branch never references
-        // `offset_ms` (`openai_whisper_api_file_transcriber.py:250-268`) --
-        // upstream defect not ported; see spec ledger #16
-        // (`docs/superpowers/specs/2026-07-24-m6-cloud-api-llm-design.md`
-        // §11). Left as Buzz has it, a >25 MiB chunked, word-timestamped
-        // transcription against a whisper.cpp-style server would have
-        // every chunk after the first land back at the start of the
-        // timeline. This port applies `offset_ms` here, same as the other
-        // two parse branches: a 30_000ms offset must shift both times by
-        // exactly 30_000ms relative to what offset 0 would produce.
+    fn wcpp_branch_applies_offset_ms() {
+        // Buzz `578426d` adds `offset_ms` on the whisper.cpp word path:
+        // `round(word.start * 1000 + offset_ms)`.
         let body = json!({
             "segments": [wcpp_segment(json!([
-                {"word": "Hello", "start": 0, "end": 50},
+                {"word": "Hello", "start": 0.0, "end": 0.5},
             ]))]
         });
 
@@ -571,6 +571,21 @@ mod tests {
         assert_eq!(segments.len(), 1);
         assert_eq!(segments[0].start, Millis(30_000));
         assert_eq!(segments[0].end, Millis(30_500));
+    }
+
+    #[test]
+    fn wcpp_server_word_times_match_buzz_seconds_fixture() {
+        let body = json!({
+            "segments": [wcpp_segment(json!([
+                {"word": " Hello", "start": 0.2, "end": 1.38},
+                {"word": " world", "start": 1.38, "end": 2.58},
+            ]))]
+        });
+        let segments = parse_response(&body, 60_000, true).expect("parses");
+        assert_eq!(segments[0].start, Millis(60_200));
+        assert_eq!(segments[0].end, Millis(61_380));
+        assert_eq!(segments[1].start, Millis(61_380));
+        assert_eq!(segments[1].end, Millis(62_580));
     }
 
     // -- append_segment's decode-failure guard, exercised directly ----------
@@ -622,7 +637,7 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].text, "é");
         assert_eq!(result[0].start, Millis(0));
-        assert_eq!(result[0].end, Millis(50)); // 5 centis * 10
+        assert_eq!(result[0].end, Millis(5000)); // 5.0 s → 5000 ms
     }
 
     #[test]

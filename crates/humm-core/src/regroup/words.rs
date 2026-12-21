@@ -23,22 +23,22 @@ fn is_non_space_language(language: Option<&str>) -> bool {
 /// One stable-ts `WordTiming`. `text` is the word **including its trailing
 /// separator** (`" "`, or `""` for non-spacing languages) exactly as Buzz
 /// appends it (`buzz_segment.text + separator`); `start`/`end` are
-/// *fake-seconds* (`ms / 100.0` — Buzz's unit quirk, spec §2.6).
+/// seconds (`ms / 1000.0` — Buzz `c6c0a69`).
 ///
 /// `left_locked`/`right_locked` carry stable-ts's word-level lock flags
 /// (crate-internal — the public surface is just `text`/`start`/`end`); they
 /// gate later merges/splits when a `_=1` lock argument is used (see
 /// [`super::ops`]). Word timings are never arithmetic-combined by the
-/// mg/sp/sl subset, so `start`/`end` stay exactly `ms / 100.0` throughout
+/// mg/sp/sl subset, so `start`/`end` stay exactly `ms / 1000.0` throughout
 /// (stable-ts's `round(x, 3)` on load is an identity for 2-decimal
 /// fake-seconds — verified over all reachable ms — so it is not reproduced).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RWord {
     /// Word text including its trailing separator.
     pub text: String,
-    /// Start time in fake-seconds (`ms / 100.0`).
+    /// Start time in seconds (`ms / 1000.0`).
     pub start: f64,
-    /// End time in fake-seconds (`ms / 100.0`).
+    /// End time in seconds (`ms / 1000.0`).
     pub end: f64,
     pub(crate) left_locked: bool,
     pub(crate) right_locked: bool,
@@ -119,20 +119,16 @@ impl RSegment {
     }
 }
 
-/// `ms / 100.0` — the fake-seconds Buzz feeds stable-ts (1 fake-second =
-/// 100 ms). Same IEEE-754 `f64` division Python's `start_time / 100`
-/// performs, so bit-identical.
+/// `ms / 1000.0` — Buzz feeds stable-ts real seconds
+/// (`transcription_resizer_widget.py`, `c6c0a69`).
 pub(crate) fn ms_to_fake(ms: Millis) -> f64 {
-    ms.0 as f64 / 100.0
+    ms.0 as f64 / 1000.0
 }
 
-/// `int(x * 100)` — Buzz's output truncation (`int(segment.start * 100)`,
-/// `transcription_resizer_widget.py:126-127`). `int()` truncates **toward
-/// zero**, as do `f64::trunc` and `as i64`; because `x` is a fake-second the
-/// round trip is lossy for ~6.5 % of ms values (e.g. `29 → 0.29 →
-/// 28.999… → 28`), a Buzz behavior this reproduces exactly.
+/// `round(x * 1000)` — Buzz's merge output (`transcription_resizer_widget.py`,
+/// `4706c10`). Python `round` is half-to-even.
 pub(crate) fn fake_to_ms(x: f64) -> i64 {
-    (x * 100.0).trunc() as i64
+    crate::resize::round_half_even(x * 1000.0)
 }
 
 /// Buzz's `SENTENCE_END = re.compile(r'.*[.!?。！？]')` applied with
