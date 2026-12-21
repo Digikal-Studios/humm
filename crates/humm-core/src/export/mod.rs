@@ -340,12 +340,14 @@ mod tests {
                 end: Millis(299),
                 text: "Bien".into(),
                 translation: String::new(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(299),
                 end: Millis(329),
                 text: "venue dans".into(),
                 translation: String::new(),
+                speaker: String::new(),
             },
         ]
     }
@@ -385,12 +387,14 @@ mod tests {
                 end: Millis(1000),
                 text: "a".into(),
                 translation: String::new(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(3000),
                 end: Millis(4000),
                 text: "b".into(),
                 translation: String::new(),
+                speaker: String::new(),
             },
         ];
         let mut buf = Vec::new();
@@ -406,12 +410,14 @@ mod tests {
                 end: Millis(1000),
                 text: "a".into(),
                 translation: String::new(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(2999),
                 end: Millis(4000),
                 text: "b".into(),
                 translation: String::new(),
+                speaker: String::new(),
             },
         ];
         let mut buf = Vec::new();
@@ -427,12 +433,14 @@ mod tests {
                 end: Millis(299),
                 text: "Bien".into(),
                 translation: "Wel".into(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(299),
                 end: Millis(329),
                 text: "venue dans".into(),
                 translation: "come in".into(),
+                speaker: String::new(),
             },
         ];
         let mut buf = Vec::new();
@@ -467,6 +475,7 @@ mod tests {
             end: Millis(100),
             text: " hi \n\n there ".into(),
             translation: String::new(),
+            speaker: String::new(),
         }];
 
         let mut srt = Vec::new();
@@ -484,6 +493,7 @@ mod tests {
             end: Millis(100),
             text: " hi ".into(),
             translation: String::new(),
+            speaker: String::new(),
         }];
 
         let mut srt = Vec::new();
@@ -700,30 +710,35 @@ mod tests {
                 end: Millis(1000),
                 text: "Hello world".into(),
                 translation: "Salut monde".into(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(1200),
                 end: Millis(2000),
                 text: "second segment".into(),
                 translation: "deuxième segment".into(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(5000),
                 end: Millis(6000),
                 text: "third\nmultiline segment".into(),
                 translation: "troisième\nmultiligne".into(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(6100),
                 end: Millis(7000),
                 text: "  padded text  ".into(),
                 translation: "  texte rembourré  ".into(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(7000),
                 end: Millis(8000),
                 text: "final segment".into(),
                 translation: "segment final".into(),
+                speaker: String::new(),
             },
         ]
     }

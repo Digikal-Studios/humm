@@ -266,7 +266,7 @@ fn non_empty(segments: Vec<Segment>) -> Option<Vec<Segment>> {
 }
 
 /// TXT parse (`plugin.py:103-106`): the whole trimmed file as one
-/// `Segment { start: 0, end: 0, .. }`; an empty (or whitespace-only) file is
+/// segment from 0 to 0. An empty (or whitespace-only) file is
 /// not a hit.
 fn parse_txt(text: &str) -> Option<Vec<Segment>> {
     let trimmed = text.trim();
@@ -278,6 +278,7 @@ fn parse_txt(text: &str) -> Option<Vec<Segment>> {
             end: Millis(0),
             text: trimmed.to_string(),
             translation: String::new(),
+            speaker: String::new(),
         }])
     }
 }
@@ -338,6 +339,7 @@ fn parse_srt(text: &str) -> Vec<Segment> {
             end: Millis(end),
             text: lines[2..].join("\n"),
             translation: String::new(),
+            speaker: String::new(),
         });
     }
     segments
@@ -364,6 +366,7 @@ fn parse_vtt(text: &str) -> Vec<Segment> {
             end: Millis(end),
             text: lines[1..].join("\n"),
             translation: String::new(),
+            speaker: String::new(),
         });
     }
     segments
@@ -429,6 +432,7 @@ fn load_segments(
                     end: segment.end,
                     text: segment.text,
                     translation: String::new(),
+                    speaker: String::new(),
                 })
                 .collect(),
         ),
@@ -574,6 +578,7 @@ mod tests {
             end: Millis(end),
             text: text.to_string(),
             translation: String::new(),
+            speaker: String::new(),
         }
     }
 
@@ -869,6 +874,7 @@ mod tests {
                 end: Millis(1000),
                 text: "db text".to_string(),
                 translation: "translated text".to_string(),
+                speaker: String::new(),
             }],
             ..FakeStore::default()
         };

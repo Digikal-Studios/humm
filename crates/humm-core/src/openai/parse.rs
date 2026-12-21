@@ -111,6 +111,7 @@ fn parse_without_word_timestamps(segments: &[Value], offset_ms: i64) -> Vec<Segm
                 end: Millis(scaled_ms(end, offset_ms)),
                 text: str_or(segment, "text", ""),
                 translation: String::new(),
+                speaker: String::new(),
             }
         })
         .collect()
@@ -142,6 +143,7 @@ fn parse_standard_words(segments: &[Value], offset_ms: i64) -> Vec<Segment> {
                 end: Millis(scaled_ms(num_or(segment, "end", 0.0), offset_ms)),
                 text: str_or(segment, "text", ""),
                 translation: String::new(),
+                speaker: String::new(),
             });
             continue;
         }
@@ -153,6 +155,7 @@ fn parse_standard_words(segments: &[Value], offset_ms: i64) -> Vec<Segment> {
                 end: Millis(scaled_ms(end, offset_ms)),
                 text: str_or(word, "word", ""),
                 translation: String::new(),
+                speaker: String::new(),
             });
         }
     }
@@ -245,6 +248,7 @@ fn append_segment(
                 end: Millis(scaled_ms(end_secs, offset_ms)),
                 text: text.to_string(),
                 translation: String::new(),
+                speaker: String::new(),
             });
             true
         }

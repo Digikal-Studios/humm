@@ -2180,6 +2180,7 @@ impl HummApp {
                         end: row.end,
                         text: row.text,
                         translation: row.translation,
+                        speaker: row.speaker,
                     })
                     .collect(),
             ),
@@ -2299,6 +2300,7 @@ impl HummApp {
                         end: row.end,
                         text: row.text,
                         translation: row.translation,
+                        speaker: row.speaker,
                     })
                     .collect(),
                 Err(err) => {
@@ -4261,6 +4263,7 @@ fn smoke_viewer_segments() -> Vec<Segment> {
                 end: humm_core::domain::Millis(start + 29_000),
                 text: format!("smoke segment {i}"),
                 translation: String::new(),
+                speaker: String::new(),
             }
         })
         .collect()

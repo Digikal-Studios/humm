@@ -371,18 +371,21 @@ fn imports_buzz_rows_and_segments_verbatim() {
                 end: Millis(1000),
                 text: "Hello world".to_string(),
                 translation: String::new(),
+                speaker: "Ada".to_string(),
             },
             Segment {
                 start: Millis(1000),
                 end: Millis(2500),
                 text: "How are you".to_string(),
                 translation: "Comment ça va".to_string(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(2500),
                 end: Millis(4000),
                 text: "Goodbye".to_string(),
                 translation: "Au revoir".to_string(),
+                speaker: String::new(),
             },
         ]
     );

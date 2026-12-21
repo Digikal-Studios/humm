@@ -176,6 +176,7 @@ fn append_word(buffer: &[u8], start: Millis, end: Millis, segments: &mut Vec<Seg
             end,
             text: trimmed.to_string(),
             translation: String::new(),
+            speaker: String::new(),
         });
     }
     true
@@ -197,6 +198,7 @@ fn push_lossy_final_word(buffer: &[u8], start: Millis, end: Millis, segments: &m
         end,
         text: text.to_string(),
         translation: String::new(),
+        speaker: String::new(),
     });
 }
 
@@ -227,6 +229,7 @@ fn flush_complete_chars(
                             end,
                             text: text.to_string(),
                             translation: String::new(),
+                            speaker: String::new(),
                         });
                     }
                     pos += char_len;
@@ -270,6 +273,7 @@ mod tests {
             end: Millis(end),
             text: text.to_string(),
             translation: String::new(),
+            speaker: String::new(),
         }
     }
 

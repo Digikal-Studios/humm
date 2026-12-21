@@ -453,6 +453,7 @@ mod tests {
             end: Millis(end),
             text: text.into(),
             translation: translation.into(),
+            speaker: String::new(),
         }
     }
 

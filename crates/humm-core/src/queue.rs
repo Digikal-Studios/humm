@@ -91,7 +91,7 @@ use crate::error::{CoreError, EngineError, MediaError, ModelError, StoreError};
 use crate::language::Language;
 use crate::models::download::DownloadProgress;
 use crate::openai::LlmEndpointSource;
-use crate::pipeline::{EngineTuning, JobOutcome, run_file_job};
+use crate::pipeline::{EngineTuning, JobOutcome, run_file_job_with_relocation};
 use crate::postproc::{self, PostprocConfig, PostprocConfigSource};
 
 /// The message emitted to yt-dlp-less URL tasks: exactly this string is
@@ -1771,7 +1771,8 @@ impl Runner {
             last_pct: None,
         };
 
-        let result = run_file_job(
+        let mut relocated = None;
+        let result = run_file_job_with_relocation(
             &job,
             &audio_input,
             detected_language,
@@ -1783,17 +1784,19 @@ impl Runner {
             token,
             self.llm.as_deref(),
             self.diarizer.as_deref(),
+            &mut relocated,
         );
 
         self.engine_cache = Some((model, engine));
 
+        if let Some(path) = &relocated
+            && let Err(err) = self.store.update_file(&id, path)
+        {
+            self.store_write_failed(id, "update_file", &err);
+        }
+
         match result {
             Ok(outcome) => {
-                if outcome.input_path != job.input
-                    && let Err(err) = self.store.update_file(&id, &outcome.input_path)
-                {
-                    self.store_write_failed(id, "update_file", &err);
-                }
                 let input_path = outcome.input_path.clone();
                 Terminal::Completed(
                     outcome,
@@ -3136,6 +3139,7 @@ mod tests {
             end: Millis(100),
             text: text.into(),
             translation: String::new(),
+            speaker: String::new(),
         }
     }
 
@@ -6761,12 +6765,14 @@ mod tests {
                     end: Millis(400),
                     text: "hello".to_string(),
                     translation: String::new(),
+                    speaker: String::new(),
                 },
                 Segment {
                     start: Millis(450),
                     end: Millis(800),
                     text: "world".to_string(),
                     translation: String::new(),
+                    speaker: String::new(),
                 },
             ],
             ..Cfg::default()

@@ -116,6 +116,11 @@ pub struct Segment {
     pub text: String,
     /// Translated text (English); empty unless translation was requested.
     pub translation: String,
+    /// Speaker label. Empty for humm transcripts that bake `Speaker N:` into
+    /// [`Self::text`]. Buzz stores this separately and copies it when a
+    /// transcript is replaced (`transcription_service.py` `_insert_segments`).
+    #[serde(default)]
+    pub speaker: String,
 }
 
 /// Whisper task: transcribe in the source language, or translate to English.

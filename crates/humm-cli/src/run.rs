@@ -1453,6 +1453,7 @@ mod tests {
             end: Millis(299),
             text: "hello".to_string(),
             translation: String::new(),
+            speaker: String::new(),
         };
         assert_eq!(
             json_for(TaskEventKind::SegmentAdded(segment), ID, ""),

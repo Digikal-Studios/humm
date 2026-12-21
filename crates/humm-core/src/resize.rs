@@ -225,6 +225,7 @@ pub fn equalize(segments: &[Segment], target_chars: usize) -> Vec<Segment> {
                 end: Millis(end_ms),
                 text,
                 translation: String::new(),
+                speaker: seg.speaker.clone(),
             });
         }
     }
@@ -258,6 +259,7 @@ pub fn extend_endings(segments: &[Segment], amount: Millis) -> Vec<Segment> {
                 end,
                 text: seg.text.clone(),
                 translation: String::new(),
+                speaker: seg.speaker.clone(),
             }
         })
         .collect()
@@ -274,6 +276,7 @@ mod tests {
             end: Millis(end),
             text: text.to_string(),
             translation: String::new(),
+            speaker: String::new(),
         }
     }
 

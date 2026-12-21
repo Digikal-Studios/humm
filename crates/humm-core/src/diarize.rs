@@ -297,6 +297,7 @@ pub fn label_segments(
                 end: seg.end,
                 text: format!("{}: {}", speaker_name(speaker, names), seg.text),
                 translation: String::new(),
+                speaker: String::new(),
             })
             .collect();
     }
@@ -314,6 +315,7 @@ pub fn label_segments(
         end: run.end,
         text: format!("{}: {}", run.name, run.text),
         translation: String::new(),
+        speaker: String::new(),
     };
 
     let mut out = Vec::new();
@@ -407,6 +409,7 @@ mod tests {
             end: Millis(end),
             text: text.to_string(),
             translation: String::new(),
+            speaker: String::new(),
         }
     }
 
@@ -506,12 +509,14 @@ mod tests {
                     end: Millis(1000),
                     text: "Alice: hello".to_string(),
                     translation: String::new(),
+                    speaker: String::new(),
                 },
                 Segment {
                     start: Millis(1000),
                     end: Millis(2000),
                     text: "Bob: world".to_string(),
                     translation: String::new(),
+                    speaker: String::new(),
                 },
             ]
         );
@@ -542,12 +547,14 @@ mod tests {
                     end: Millis(2000),
                     text: "Alice: a b".to_string(),
                     translation: String::new(),
+                    speaker: String::new(),
                 },
                 Segment {
                     start: Millis(2000),
                     end: Millis(3000),
                     text: "Bob: c".to_string(),
                     translation: String::new(),
+                    speaker: String::new(),
                 },
             ]
         );
@@ -571,6 +578,7 @@ mod tests {
                 end: Millis(2000),
                 text: "Alice: hi there".to_string(),
                 translation: String::new(),
+                speaker: String::new(),
             }]
         );
     }
@@ -586,6 +594,7 @@ mod tests {
                 end: Millis(1000),
                 text: "Alice: solo".to_string(),
                 translation: String::new(),
+                speaker: String::new(),
             }]
         );
     }

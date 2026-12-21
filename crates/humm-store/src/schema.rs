@@ -66,22 +66,27 @@ pub(crate) fn migrate(conn: &Connection, path: &Path) -> Result<(), StoreError> 
             set_user_version(conn, CURRENT_SCHEMA_VERSION)
         }
         1 => {
-            conn.execute_batch(
-                "ALTER TABLE transcription ADD COLUMN last_export_folder TEXT;
-                 ALTER TABLE transcription_segment ADD COLUMN speaker TEXT DEFAULT '';",
-            )
-            .map_err(|err| StoreError::Query {
-                detail: format!("migrating schema v1 to v3: {err}"),
-            })?;
+            add_column_if_missing(
+                conn,
+                "transcription",
+                "last_export_folder",
+                "ALTER TABLE transcription ADD COLUMN last_export_folder TEXT;",
+            )?;
+            add_column_if_missing(
+                conn,
+                "transcription_segment",
+                "speaker",
+                "ALTER TABLE transcription_segment ADD COLUMN speaker TEXT DEFAULT '';",
+            )?;
             set_user_version(conn, CURRENT_SCHEMA_VERSION)
         }
         2 => {
-            conn.execute_batch(
+            add_column_if_missing(
+                conn,
+                "transcription_segment",
+                "speaker",
                 "ALTER TABLE transcription_segment ADD COLUMN speaker TEXT DEFAULT '';",
-            )
-            .map_err(|err| StoreError::Query {
-                detail: format!("migrating schema v2 to v3: {err}"),
-            })?;
+            )?;
             set_user_version(conn, CURRENT_SCHEMA_VERSION)
         }
         3 => Ok(()),
@@ -91,6 +96,35 @@ pub(crate) fn migrate(conn: &Connection, path: &Path) -> Result<(), StoreError> 
             path: path.to_path_buf(),
         }),
     }
+}
+
+fn add_column_if_missing(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    alter_sql: &str,
+) -> Result<(), StoreError> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|err| StoreError::Query {
+            detail: format!("reading {table} columns: {err}"),
+        })?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|err| StoreError::Query {
+            detail: format!("reading {table} columns: {err}"),
+        })?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| StoreError::Query {
+            detail: format!("reading {table} columns: {err}"),
+        })?;
+    if names.iter().any(|name| name == column) {
+        return Ok(());
+    }
+    conn.execute_batch(alter_sql)
+        .map_err(|err| StoreError::Query {
+            detail: format!("adding {table}.{column}: {err}"),
+        })
 }
 
 fn set_user_version(conn: &Connection, version: i64) -> Result<(), StoreError> {

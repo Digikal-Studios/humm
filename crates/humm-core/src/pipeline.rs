@@ -172,6 +172,37 @@ pub fn run_file_job(
     llm: Option<&dyn LlmEndpointSource>,
     diarizer: Option<&dyn crate::diarize::Diarizer>,
 ) -> Result<JobOutcome, CoreError> {
+    run_file_job_with_relocation(
+        job,
+        audio_input,
+        language_override,
+        tuning,
+        decoder,
+        prober,
+        engine,
+        observer,
+        cancel,
+        llm,
+        diarizer,
+        &mut None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_file_job_with_relocation(
+    job: &JobSpec,
+    audio_input: &Path,
+    language_override: Option<Language>,
+    tuning: &EngineTuning,
+    decoder: &dyn AudioDecoder,
+    prober: &dyn MediaProber,
+    engine: &mut dyn TranscriptionEngine,
+    observer: &mut dyn SegmentSink,
+    cancel: &CancelToken,
+    llm: Option<&dyn LlmEndpointSource>,
+    diarizer: Option<&dyn crate::diarize::Diarizer>,
+    relocated: &mut Option<PathBuf>,
+) -> Result<JobOutcome, CoreError> {
     // `audio_input`, not `job.input`: the decode target may be an isolated/
     // denoised derivative (M8 pre-transcription chain) — see this fn's doc
     // comment.
@@ -365,6 +396,12 @@ pub fn run_file_job(
         }
         None => job.input.clone(),
     };
+    // Record a successful move before export. A later cancel or export
+    // failure must still leave the row pointing at the file that exists.
+    // Delete keeps the original path, so it does not set this.
+    if input_path != job.input {
+        *relocated = Some(input_path.clone());
+    }
 
     let now = chrono::Local::now().naive_local();
     let mut written = Vec::with_capacity(job.output.formats.len());
@@ -663,12 +700,14 @@ mod tests {
                         end: Millis(299),
                         text: " Bien ".into(),
                         translation: String::new(),
+                        speaker: String::new(),
                     });
                     sink.on_segment(Segment {
                         start: Millis(299),
                         end: Millis(329),
                         text: "venue dans".into(),
                         translation: String::new(),
+                        speaker: String::new(),
                     });
                     sink.on_progress(1.0);
                     Ok(())
@@ -1498,6 +1537,53 @@ mod tests {
             moved.exists(),
             "the source must be relocated into the export directory"
         );
+    }
+
+    #[test]
+    fn folder_watch_move_is_recorded_when_export_is_canceled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let input_dir = tmp.path().join("in");
+        let output_dir = tmp.path().join("out");
+        std::fs::create_dir_all(&input_dir).unwrap();
+        std::fs::create_dir_all(&output_dir).unwrap();
+        let input = input_dir.join("input.mp3");
+        touch(&input);
+
+        let formats: BTreeSet<OutputFormat> = [OutputFormat::Txt].into_iter().collect();
+        let mut job = job_with(input.clone(), formats, Some(output_dir.clone()), None);
+        job.output.source_disposition = Some(SourceDisposition::MoveToOutput);
+        job.output.file_name_template = Some("export".to_string());
+        // A directory where the export file should be, so the write fails
+        // after the source has already been moved.
+        std::fs::create_dir(output_dir.join("export.txt")).unwrap();
+
+        let decoder = FakeDecoder::new(Pcm::new(vec![0.0; 16_000]));
+        let prober = prober_with_audio();
+        let mut engine = FakeEngine {
+            behavior: EngineBehavior::EmitFixtureSegments,
+        };
+        let mut observer = NullSink;
+        let cancel = CancelToken::new();
+        let mut relocated = None;
+        let err = run_file_job_with_relocation(
+            &job,
+            &job.input,
+            None,
+            &EngineTuning::default(),
+            &decoder,
+            &prober,
+            &mut engine,
+            &mut observer,
+            &cancel,
+            None,
+            None,
+            &mut relocated,
+        )
+        .expect_err("export fails after the move");
+        assert!(matches!(err, CoreError::Export(_)));
+        let moved = output_dir.join("input.mp3");
+        assert!(moved.is_file(), "the source was already moved");
+        assert_eq!(relocated.as_deref(), Some(moved.as_path()));
     }
 
     #[test]

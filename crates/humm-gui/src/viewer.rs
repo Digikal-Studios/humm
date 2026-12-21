@@ -977,6 +977,7 @@ impl ViewerVm {
                 end: row.end,
                 text: humm_core::export::with_speaker(&row.speaker, &row.text),
                 translation: row.translation.clone(),
+                speaker: String::new(),
             })
             .collect()
     }
@@ -2024,6 +2025,7 @@ mod tests {
             end: Millis(end),
             text: text.into(),
             translation: translation.into(),
+            speaker: String::new(),
         }
     }
 
@@ -2125,6 +2127,7 @@ mod tests {
                     end: Millis(500),
                     text: "resized".into(),
                     translation: String::new(),
+                    speaker: String::new(),
                 }],
             )
             .expect("replace");
@@ -2171,6 +2174,7 @@ mod tests {
                     end: Millis(500),
                     text: "resized".into(),
                     translation: String::new(),
+                    speaker: String::new(),
                 }],
             )
             .expect("replace");
@@ -3238,18 +3242,21 @@ mod tests {
                         end: Millis(500),
                         text: "one".into(),
                         translation: String::new(),
+                        speaker: String::new(),
                     },
                     Segment {
                         start: Millis(500),
                         end: Millis(1000),
                         text: "two".into(),
                         translation: String::new(),
+                        speaker: String::new(),
                     },
                     Segment {
                         start: Millis(1000),
                         end: Millis(1500),
                         text: "three".into(),
                         translation: String::new(),
+                        speaker: String::new(),
                     },
                 ],
             )

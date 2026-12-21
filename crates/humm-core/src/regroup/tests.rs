@@ -17,6 +17,7 @@ fn seg(start: i64, end: i64, text: &str) -> Segment {
         end: Millis(end),
         text: text.to_string(),
         translation: String::new(),
+        speaker: String::new(),
     }
 }
 

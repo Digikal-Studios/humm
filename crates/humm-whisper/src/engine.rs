@@ -559,6 +559,7 @@ impl Bridge<'_> {
             end: self.remap.remap(centiseconds_to_millis(data.end_timestamp)),
             text,
             translation: String::new(),
+            speaker: String::new(),
         });
     }
 }

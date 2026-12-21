@@ -75,13 +75,48 @@ pub fn regroup_segments(
     let out = apply(&rules, grouped);
     Ok(out
         .iter()
-        .map(|rseg| Segment {
-            start: Millis(fake_to_ms(rseg.start())),
-            end: Millis(fake_to_ms(rseg.end())),
-            text: rseg.text(),
-            translation: String::new(),
+        .map(|rseg| {
+            let start = Millis(fake_to_ms(rseg.start()));
+            let end = Millis(fake_to_ms(rseg.end()));
+            Segment {
+                speaker: speaker_for_span(segments, start, end),
+                start,
+                end,
+                text: rseg.text(),
+                translation: String::new(),
+            }
         })
         .collect())
+}
+
+fn speaker_for_span(inputs: &[Segment], start: Millis, end: Millis) -> String {
+    let mut best_speaker = "";
+    let mut best = 0_i64;
+    let mut tie = false;
+    for segment in inputs {
+        if segment.speaker.is_empty() {
+            continue;
+        }
+        let overlap = overlap_ms(segment.start.0, segment.end.0, start.0, end.0);
+        if overlap > best {
+            best = overlap;
+            best_speaker = segment.speaker.as_str();
+            tie = false;
+        } else if overlap == best && overlap > 0 && segment.speaker != best_speaker {
+            tie = true;
+        }
+    }
+    if best == 0 || tie {
+        String::new()
+    } else {
+        best_speaker.to_string()
+    }
+}
+
+fn overlap_ms(a0: i64, a1: i64, b0: i64, b1: i64) -> i64 {
+    let start = a0.max(b0);
+    let end = a1.min(b1);
+    (end - start).max(0)
 }
 
 /// Build Buzz's resizer regroup string from the three merge checkboxes and

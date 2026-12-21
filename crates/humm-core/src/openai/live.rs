@@ -349,6 +349,7 @@ mod tests {
             end: crate::domain::Millis(0),
             text: text.to_string(),
             translation: String::new(),
+            speaker: String::new(),
         }
     }
 

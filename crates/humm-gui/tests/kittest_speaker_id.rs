@@ -94,6 +94,7 @@ fn seg(start: i64, end: i64, text: &str) -> Segment {
         end: Millis(end),
         text: text.to_string(),
         translation: String::new(),
+        speaker: String::new(),
     }
 }
 
@@ -547,6 +548,7 @@ fn save_writes_copied_transcription_with_labels() {
             end: row.end,
             text: row.text,
             translation: row.translation,
+            speaker: String::new(),
         })
         .collect();
     assert_eq!(
@@ -564,6 +566,7 @@ fn save_writes_copied_transcription_with_labels() {
             end: row.end,
             text: row.text,
             translation: row.translation,
+            speaker: String::new(),
         })
         .collect();
     assert_eq!(
@@ -574,12 +577,14 @@ fn save_writes_copied_transcription_with_labels() {
                 end: Millis(2000),
                 text: "Alice: hello there".to_string(),
                 translation: String::new(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(2000),
                 end: Millis(3000),
                 text: "Bob: goodbye".to_string(),
                 translation: String::new(),
+                speaker: String::new(),
             },
         ]
     );

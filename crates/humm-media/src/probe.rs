@@ -158,25 +158,21 @@ fn parse_probe_json(bytes: &[u8]) -> Result<MediaInfo, String> {
         if skip {
             return None;
         }
+        let (width, height) = display_size(stream);
+        // A 0×N stream is not playable. Keep looking so a later stream
+        // with real dimensions is not hidden behind it.
+        if width == 0 || height == 0 {
+            return None;
+        }
         Some((fallback_index, stream))
     });
     let stream_duration_secs = video_stream
         .as_ref()
         .and_then(|(_, stream)| stream.duration.as_deref())
         .and_then(parse_duration_secs);
-    let video = video_stream.and_then(|(fallback_index, stream)| {
-        let mut width = stream.width.unwrap_or(0);
-        let mut height = stream.height.unwrap_or(0);
-        if rotation_swaps_axes(stream) {
-            std::mem::swap(&mut width, &mut height);
-        }
-        // Buzz treats a stream as video only when both dimensions are
-        // positive (`ffmpeg_video_player.py`). A 0×N stream makes the
-        // frame reader spin on empty reads.
-        if width == 0 || height == 0 {
-            return None;
-        }
-        Some(VideoStreamInfo {
+    let video = video_stream.map(|(fallback_index, stream)| {
+        let (width, height) = display_size(stream);
+        VideoStreamInfo {
             width,
             height,
             // Floor to 1.0 — Buzz applies this at the player, not the prober
@@ -184,7 +180,7 @@ fn parse_probe_json(bytes: &[u8]) -> Result<MediaInfo, String> {
             // separate player-info layer.
             fps: parse_frame_rate(stream.r_frame_rate.as_deref()).max(1.0),
             stream_index: stream.index.unwrap_or(fallback_index as u32),
-        })
+        }
     });
     let has_video = video.is_some();
 
@@ -209,6 +205,15 @@ fn parse_probe_json(bytes: &[u8]) -> Result<MediaInfo, String> {
 fn parse_duration_secs(raw: &str) -> Option<f64> {
     let secs: f64 = raw.parse().ok()?;
     (secs.is_finite() && secs >= 0.0).then_some(secs)
+}
+
+fn display_size(stream: &FfprobeStream) -> (u32, u32) {
+    let mut width = stream.width.unwrap_or(0);
+    let mut height = stream.height.unwrap_or(0);
+    if rotation_swaps_axes(stream) {
+        std::mem::swap(&mut width, &mut height);
+    }
+    (width, height)
 }
 
 /// True when display width/height must swap: rotation modulo 180 is 90.
@@ -309,6 +314,21 @@ mod tests {
         let info = parse_probe_json(json).expect("should parse");
         assert!(!info.has_video);
         assert!(info.video.is_none());
+    }
+
+    #[test]
+    fn zero_dimension_stream_does_not_hide_a_later_video_stream() {
+        let json = br#"{
+            "streams": [
+                {"codec_type": "video", "index": 0, "width": 0, "height": 480},
+                {"codec_type": "video", "index": 2, "width": 64, "height": 48}
+            ],
+            "format": {}
+        }"#;
+        let info = parse_probe_json(json).expect("should parse");
+        let video = info.video.expect("later stream");
+        assert_eq!(video.stream_index, 2);
+        assert_eq!((video.width, video.height), (64, 48));
     }
 
     #[test]

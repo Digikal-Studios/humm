@@ -319,6 +319,10 @@ impl Player {
 
     /// Starts (or resumes) playback from the current position.
     pub fn play(&self) {
+        // A previous device error stopped playback. A new play request is a
+        // fresh attempt; the error callback sets the flag again if the
+        // device is still gone.
+        self.shared.device_fault.store(false, Ordering::Relaxed);
         self.shared.playing.store(true, Ordering::Relaxed);
         // Best-effort: a stream-control failure leaves the logical state
         // playing so the mock/test path and any resilient backend still run;
@@ -692,6 +696,11 @@ mod tests {
         assert!(!h.player.is_playing());
         let out = h.pull(4);
         assert!(out.iter().all(|sample| *sample == 0.0));
+        h.player.play();
+        assert!(
+            h.player.is_playing(),
+            "play starts a fresh attempt after a device fault"
+        );
     }
 
     #[test]

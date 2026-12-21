@@ -254,6 +254,7 @@ mod tests {
             end: Millis(end_ms),
             text: text.to_string(),
             translation: String::new(),
+            speaker: String::new(),
         }
     }
 
@@ -468,6 +469,7 @@ mod tests {
             end,
             text: "hi".to_string(),
             translation: String::new(),
+            speaker: String::new(),
         }];
         let xml = document_xml_of(&write_to_vec(&segments, true, Millis(2000)));
         // The stamp run is escaped like every other run (Buzz's `_run_xml`

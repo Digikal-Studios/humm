@@ -956,6 +956,7 @@ fn read_segments(store: &SqliteStore, source: TranscriptionId) -> Result<Vec<Seg
             end: row.end,
             text: row.text,
             translation: row.translation,
+            speaker: row.speaker,
         })
         .collect())
 }
@@ -1021,6 +1022,7 @@ mod tests {
             end: Millis(end),
             text: text.to_string(),
             translation: String::new(),
+            speaker: String::new(),
         }
     }
 

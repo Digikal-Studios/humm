@@ -965,7 +965,7 @@ fn hf_resolve_url(base: &str, repo: &str, file: &str) -> String {
         "{}/{}/resolve/main/{}",
         base,
         encode_hf_repo(repo),
-        encode_hf_path_segment(file)
+        encode_hf_repo(file)
     )
 }
 
@@ -1577,6 +1577,14 @@ mod tests {
         assert_eq!(
             url,
             "https://huggingface.co/openai/whisper/resolve/main/a%3F.bin"
+        );
+        assert_eq!(
+            hf_resolve_url(
+                "https://huggingface.co",
+                "openai/whisper",
+                "models/ggml-a?.bin"
+            ),
+            "https://huggingface.co/openai/whisper/resolve/main/models/ggml-a%3F.bin"
         );
         assert!(
             !url.contains('?'),
