@@ -14,8 +14,10 @@
 //! Built against the whisper.cpp vendored by whisper-rs-sys 0.15
 //! (**whisper.cpp 1.8.3**); see [`whisper_rs::WHISPER_CPP_VERSION`].
 //! `vendor/whisper-rs-sys/build.rs` also rejects tensor headers whose
-//! `n_dims` or `ttype` is out of range (`CVE-2026-110810`). The whisper-rs
-//! pin stays 0.16.0.
+//! `n_dims` or `ttype` is out of range (`CVE-2026-110810`), and header
+//! fields the loader uses as a buffer size or a loop limit (`n_fft`,
+//! `n_mel`, vocab and layer counts, tensor dimensions, VAD shapes). The
+//! whisper-rs pin stays 0.16.0.
 //!
 //! ## VAD timeline (F-045) — empirical finding
 //! whisper-rs 0.16's `WhisperState::full` calls `whisper_full_with_state`, which
