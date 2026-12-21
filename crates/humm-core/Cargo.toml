@@ -10,6 +10,7 @@ thiserror.workspace = true
 directories.workspace = true
 chrono.workspace = true
 reqwest.workspace = true
+tokio.workspace = true
 rustls.workspace = true
 webpki-root-certs.workspace = true
 sha2.workspace = true
@@ -23,6 +24,7 @@ toml.workspace = true
 flume.workspace = true
 fd-lock.workspace = true
 regex.workspace = true
+unicode-normalization.workspace = true
 csv.workspace = true
 rtrb.workspace = true
 

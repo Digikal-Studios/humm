@@ -71,11 +71,19 @@ the row itself** — the M5/M7 precedent, never a silent omission.
 F-031 and F-111 in the table above were closed on 2026-10-31; see Current state.
 The prose in this section is the 2026-07-27 record and is left as written.
 
+Review round 2 (Buzz `d09fedf`) changed a few verified behaviors in place:
+folder watch records the moved path and names exports from it (F-030);
+Buzz import copies `speaker` and a later launch can fill empty speakers
+when the Buzz text is unchanged (F-029); transcript search matches composed
+and decomposed characters (F-082); translation requests use Buzz's 600 s
+timeout (F-031). The CLI downloads the tiny model for language detection
+when that setting is on and no ggml is cached (F-114).
+
 
 ## Buzz `main` production carve-outs (HUM-28)
 
 The M8 record above closed that sweep's 50-row matrix against Buzz behavior
-as of 2026-07-27. Current Buzz `main` (`1a6b889` and later) also includes engines
+as of 2026-07-27. Current Buzz `main` (`d09fedf` and later) also includes engines
 and surfaces that humm **deliberately does not ship**. Those are named exceptions
 for public copy — not silent gaps and not matrix rows to flip:
 

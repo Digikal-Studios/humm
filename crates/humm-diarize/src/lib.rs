@@ -181,32 +181,36 @@ impl Diarizer for OrtDiarizer {
             stage: DiarizeStage::Segmenting,
             fraction: None,
         });
-        // `speakrs::run` has no mid-run hook. Run it on a worker and poll
-        // cancel so Identify can return promptly; the worker finishes in
-        // the background (ADR-024).
+        // `speakrs::run` has no mid-run hook. Poll cancel, but do not return
+        // until this run finishes: dropping the worker would let a second
+        // Identify start another pipeline while the first is still in speakrs.
         let samples = audio.samples().to_vec();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             let outcome = pipeline.run(&samples).map_err(|e| e.to_string());
             let _ = tx.send(outcome);
         });
         let result = loop {
             if cancel.is_canceled() {
+                let _ = worker.join();
                 return Err(DiarizeError::Canceled);
             }
             match rx.recv_timeout(std::time::Duration::from_millis(50)) {
                 Ok(Ok(result)) => break result,
                 Ok(Err(detail)) => {
+                    let _ = worker.join();
                     return Err(DiarizeError::Failed { detail });
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    let _ = worker.join();
                     return Err(DiarizeError::Failed {
                         detail: "diarization worker exited without a result".to_string(),
                     });
                 }
             }
         };
+        let _ = worker.join();
 
         if cancel.is_canceled() {
             return Err(DiarizeError::Canceled);

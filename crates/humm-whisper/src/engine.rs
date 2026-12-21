@@ -839,6 +839,9 @@ fn vad_filter(
             detail: format!("VAD model load failed: {e}"),
         })?;
 
+    // whisper.cpp does not poll the cancel token inside this call. The
+    // click is not finished until `segments_from_samples` returns.
+    log::debug!("VAD running; cancel is observed when this call returns");
     let segments = vad
         .segments_from_samples(WhisperVadParams::default(), samples)
         .map_err(|e| EngineError::Inference {

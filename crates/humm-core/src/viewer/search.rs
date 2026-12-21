@@ -6,6 +6,8 @@
 //! `update_search_ui`/`update_search_results_label`/`search_next`/
 //! `search_previous` (`transcription_viewer_widget.py:774-934`).
 
+use unicode_normalization::UnicodeNormalization;
+
 /// Shared cap on the number of matches kept by either search path — Buzz's
 /// `max_results = 100` (`transcription_viewer_widget.py:801`, `:826`).
 pub const SEARCH_CAP: usize = 100;
@@ -37,14 +39,14 @@ pub fn search_rows(
     has_translations: bool,
     query: &str,
 ) -> Vec<RowMatch> {
-    let query_lower = query.to_lowercase();
+    let query_lower = fold_for_search(query);
     let mut results = Vec::new();
 
     for (row, (text, _)) in rows.iter().enumerate() {
         if results.len() >= SEARCH_CAP {
             break;
         }
-        if text.to_lowercase().contains(&query_lower) {
+        if fold_for_search(text).contains(&query_lower) {
             results.push(RowMatch {
                 row,
                 in_translation: false,
@@ -57,7 +59,7 @@ pub fn search_rows(
             if results.len() >= SEARCH_CAP {
                 break;
             }
-            if translation.to_lowercase().contains(&query_lower) {
+            if fold_for_search(translation).contains(&query_lower) {
                 results.push(RowMatch {
                     row,
                     in_translation: true,
@@ -91,37 +93,74 @@ pub struct TextMatch {
 /// every returned offset is always a valid slice bound on `haystack`
 /// (ledger note, spec §2.3).
 pub fn search_text(haystack: &str, query: &str) -> Vec<TextMatch> {
-    let query_chars: Vec<char> = query.chars().collect();
-    let qlen = query_chars.len();
+    let query_chars: Vec<char> = query.nfc().collect();
     let mut results = Vec::new();
-    if qlen == 0 {
+    if query_chars.is_empty() {
         return results;
     }
 
     let hay_chars: Vec<(usize, char)> = haystack.char_indices().collect();
-    if qlen > hay_chars.len() {
-        return results;
-    }
-
-    for start in 0..=(hay_chars.len() - qlen) {
+    for start in 0..hay_chars.len() {
         if results.len() >= SEARCH_CAP {
             break;
         }
-        let matches = (0..qlen).all(|k| char_eq_ci(hay_chars[start + k].1, query_chars[k]));
-        if matches {
-            let start_byte = hay_chars[start].0;
-            let end_byte = hay_chars
-                .get(start + qlen)
-                .map(|&(b, _)| b)
-                .unwrap_or(haystack.len());
-            results.push(TextMatch {
-                start: start_byte,
-                end: end_byte,
-            });
-        }
+        let Some(end_index) = match_document_at(&hay_chars, start, &query_chars) else {
+            continue;
+        };
+        let end_byte = hay_chars
+            .get(end_index)
+            .map(|&(byte, _)| byte)
+            .unwrap_or(haystack.len());
+        results.push(TextMatch {
+            start: hay_chars[start].0,
+            end: end_byte,
+        });
     }
 
     results
+}
+
+/// NFC then casefold, so a composed query matches a decomposed row and an
+/// open Hangul syllable does not match a syllable that has a final consonant.
+fn fold_for_search(text: &str) -> String {
+    text.nfc().collect::<String>().to_lowercase()
+}
+
+/// Matches `query` (already NFC) at `hay[start]`, accepting each character
+/// as itself or as its NFD sequence. Returns the haystack index just past
+/// the match. An open Hangul syllable does not match the leading jamo of a
+/// syllable that continues into a jongseong (Buzz `_document_query`).
+fn match_document_at(hay: &[(usize, char)], start: usize, query: &[char]) -> Option<usize> {
+    let mut index = start;
+    for &query_char in query {
+        if index >= hay.len() {
+            return None;
+        }
+        let decomposed: Vec<char> = query_char.nfd().collect();
+        if char_eq_ci(hay[index].1, query_char) {
+            index += 1;
+            continue;
+        }
+        if decomposed.len() > 1
+            && index + decomposed.len() <= hay.len()
+            && decomposed
+                .iter()
+                .enumerate()
+                .all(|(offset, ch)| char_eq_ci(hay[index + offset].1, *ch))
+        {
+            let next = hay.get(index + decomposed.len()).map(|item| item.1);
+            if ('가'..='힣').contains(&query_char)
+                && decomposed.len() == 2
+                && next.is_some_and(|ch| ('\u{11A8}'..='\u{11C2}').contains(&ch))
+            {
+                return None;
+            }
+            index += decomposed.len();
+            continue;
+        }
+        return None;
+    }
+    Some(index)
 }
 
 /// Single-character case-insensitive equality via Unicode case folding
@@ -169,6 +208,7 @@ pub fn results_label(current: usize, total: usize) -> String {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+    use unicode_normalization::UnicodeNormalization;
 
     #[test]
     fn search_rows_caps_at_exactly_100_across_both_passes() {
@@ -262,6 +302,24 @@ mod tests {
         let haystack = "a".repeat(150);
         let matches = search_text(&haystack, "a");
         assert_eq!(matches.len(), SEARCH_CAP);
+    }
+
+    #[test]
+    fn search_matches_composed_and_decomposed_hangul() {
+        let composed = "한글";
+        let decomposed: String = composed.nfd().collect();
+        assert_ne!(composed, decomposed);
+        let rows = vec![(decomposed.clone(), String::new())];
+        assert_eq!(search_rows(&rows, false, composed).len(), 1);
+        let matches = search_text(&decomposed, composed);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(&decomposed[matches[0].start..matches[0].end], decomposed);
+        let closed: String = "각".nfd().collect();
+        assert!(
+            search_text(&closed, "가").is_empty(),
+            "an open syllable must not match a syllable with a final consonant"
+        );
+        assert!(search_rows(&[("각".into(), String::new())], false, "가").is_empty());
     }
 
     #[test]

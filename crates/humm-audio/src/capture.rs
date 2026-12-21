@@ -62,9 +62,9 @@
 //! later task) — see [`MeterSnapshot`]'s own docs for the full ownership
 //! split.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -118,13 +118,41 @@ impl AudioCapture for CpalCapture {
         sink: Producer<f32>,
         meter: Arc<MeterSnapshot>,
     ) -> Result<Box<dyn CaptureHandle>, AudioError> {
+        self.start_guarded(
+            device_id,
+            sink,
+            meter,
+            &humm_core::cancel::CancelToken::new(),
+        )
+    }
+
+    fn start_guarded(
+        &mut self,
+        device_id: Option<&str>,
+        sink: Producer<f32>,
+        meter: Arc<MeterSnapshot>,
+        cancel: &humm_core::cancel::CancelToken,
+    ) -> Result<Box<dyn CaptureHandle>, AudioError> {
         let (cmd_tx, cmd_rx) = channel::<Cmd>();
         let (ready_tx, ready_rx) = channel::<Result<(), AudioError>>();
         let device_id = device_id.map(str::to_string);
+        let cancel = cancel.clone();
+        let fault = Arc::new(Mutex::new(None));
+        let fault_for_thread = Arc::clone(&fault);
 
         let handle = thread::Builder::new()
             .name("humm-audio-capture".to_string())
-            .spawn(move || run_capture_thread(device_id, sink, meter, cmd_rx, ready_tx))
+            .spawn(move || {
+                run_capture_thread(
+                    device_id,
+                    sink,
+                    meter,
+                    cmd_rx,
+                    ready_tx,
+                    cancel,
+                    fault_for_thread,
+                )
+            })
             .map_err(|e| AudioError::StreamBuild {
                 detail: format!("could not spawn audio capture thread: {e}"),
             })?;
@@ -133,6 +161,7 @@ impl AudioCapture for CpalCapture {
             Ok(Ok(())) => Ok(Box::new(CpalCaptureHandle {
                 cmd_tx,
                 handle: Some(handle),
+                fault,
             })),
             Ok(Err(e)) => {
                 let _ = handle.join();
@@ -159,11 +188,16 @@ enum Cmd {
 struct CpalCaptureHandle {
     cmd_tx: Sender<Cmd>,
     handle: Option<JoinHandle<()>>,
+    fault: Arc<Mutex<Option<String>>>,
 }
 
 impl CaptureHandle for CpalCaptureHandle {
     fn stop(self: Box<Self>) {
         // Dropping the box runs `Drop` below, which signals and joins.
+    }
+
+    fn device_error(&self) -> Option<String> {
+        self.fault.lock().ok().and_then(|slot| slot.clone())
     }
 }
 
@@ -185,9 +219,17 @@ fn run_capture_thread(
     meter: Arc<MeterSnapshot>,
     cmd_rx: Receiver<Cmd>,
     ready_tx: Sender<Result<(), AudioError>>,
+    cancel: humm_core::cancel::CancelToken,
+    fault: Arc<Mutex<Option<String>>>,
 ) {
     let dropped = Arc::new(AtomicU64::new(0));
-    let opened = match open_stream(device_id.as_deref(), sink, meter, Arc::clone(&dropped)) {
+    let opened = match open_stream(
+        device_id.as_deref(),
+        sink,
+        meter,
+        Arc::clone(&dropped),
+        Arc::clone(&fault),
+    ) {
         Ok(opened) => opened,
         Err(e) => {
             let _ = ready_tx.send(Err(e));
@@ -212,6 +254,10 @@ fn run_capture_thread(
         match cmd_rx.recv_timeout(DRAIN_POLL_INTERVAL) {
             Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {
+                if fault.lock().ok().and_then(|slot| slot.clone()).is_some() {
+                    cancel.cancel();
+                    break;
+                }
                 if let Some(drain) = drain.as_mut() {
                     drain.run();
                 }
@@ -228,6 +274,7 @@ fn run_capture_thread(
     drop(stream);
     if let Some(drain) = drain.as_mut() {
         drain.run();
+        drain.flush_tail();
     }
 
     let total_dropped = dropped.load(Ordering::Relaxed);
@@ -251,6 +298,7 @@ fn open_stream(
     sink: Producer<f32>,
     meter: Arc<MeterSnapshot>,
     dropped: Arc<AtomicU64>,
+    fault: Arc<Mutex<Option<String>>>,
 ) -> Result<OpenedCapture, AudioError> {
     let host = crate::host::system_host()?;
     let device = resolve_device(&host, device_id)?;
@@ -271,11 +319,10 @@ fn open_stream(
             && range.contains_rate(SAMPLE_RATE)
     }) {
         let config: StreamConfig = range.with_sample_rate(SAMPLE_RATE).config();
-        let stream = build_direct_stream(&device, config, sink, meter, dropped).map_err(|e| {
-            AudioError::StreamBuild {
+        let stream = build_direct_stream(&device, config, sink, meter, dropped, Arc::clone(&fault))
+            .map_err(|e| AudioError::StreamBuild {
                 detail: e.to_string(),
-            }
-        })?;
+            })?;
         return Ok(OpenedCapture {
             stream,
             drain: None,
@@ -323,6 +370,7 @@ fn open_stream(
         device_producer,
         meter,
         dropped,
+        fault,
     )
     .map_err(|e| AudioError::StreamBuild {
         detail: e.to_string(),
@@ -366,19 +414,30 @@ fn build_direct_stream(
     mut sink: Producer<f32>,
     meter: Arc<MeterSnapshot>,
     dropped: Arc<AtomicU64>,
+    fault: Arc<Mutex<Option<String>>>,
 ) -> Result<cpal::Stream, cpal::Error> {
     device.build_input_stream::<f32, _, _>(
         config,
         move |data: &[f32], _| {
             capture_callback(data, 1, f32_identity, &mut sink, &meter, &dropped);
         },
-        |err| log::error!("audio capture stream error: {err}"),
+        move |err| note_capture_fault(&fault, &err),
         None,
     )
 }
 
+fn note_capture_fault(fault: &Mutex<Option<String>>, err: impl std::fmt::Display) {
+    log::error!("audio capture stream error: {err}");
+    if let Ok(mut slot) = fault.lock()
+        && slot.is_none()
+    {
+        *slot = Some(err.to_string());
+    }
+}
+
 /// Builds the fallback capture stream (device default config, any of
 /// f32/i16/u16), pushing into the intermediate device-rate ring.
+#[allow(clippy::too_many_arguments)]
 fn build_fallback_stream(
     device: &cpal::Device,
     config: StreamConfig,
@@ -387,6 +446,7 @@ fn build_fallback_stream(
     mut producer: Producer<f32>,
     meter: Arc<MeterSnapshot>,
     dropped: Arc<AtomicU64>,
+    fault: Arc<Mutex<Option<String>>>,
 ) -> Result<cpal::Stream, cpal::Error> {
     match format {
         SampleFormat::F32 => device.build_input_stream::<f32, _, _>(
@@ -401,7 +461,10 @@ fn build_fallback_stream(
                     &dropped,
                 );
             },
-            |err| log::error!("audio capture stream error: {err}"),
+            {
+                let fault = Arc::clone(&fault);
+                move |err| note_capture_fault(&fault, &err)
+            },
             None,
         ),
         SampleFormat::I16 => device.build_input_stream::<i16, _, _>(
@@ -409,7 +472,10 @@ fn build_fallback_stream(
             move |data: &[i16], _| {
                 capture_callback(data, channels, i16_to_f32, &mut producer, &meter, &dropped);
             },
-            |err| log::error!("audio capture stream error: {err}"),
+            {
+                let fault = Arc::clone(&fault);
+                move |err| note_capture_fault(&fault, &err)
+            },
             None,
         ),
         SampleFormat::U16 => device.build_input_stream::<u16, _, _>(
@@ -417,7 +483,7 @@ fn build_fallback_stream(
             move |data: &[u16], _| {
                 capture_callback(data, channels, u16_to_f32, &mut producer, &meter, &dropped);
             },
-            |err| log::error!("audio capture stream error: {err}"),
+            move |err| note_capture_fault(&fault, &err),
             None,
         ),
         other => unreachable!(
@@ -584,6 +650,51 @@ impl ResampleDrain {
         }
         produced
     }
+
+    /// Resamples a trailing partial chunk by padding it to the resampler's
+    /// input size. `run` leaves fewer than `chunk_frames` samples in the
+    /// ring; dropping the stream without this loses up to one chunk of
+    /// speech at the end of a recording.
+    fn flush_tail(&mut self) -> usize {
+        let pending = self.consumer.slots();
+        if pending == 0 || pending >= self.chunk_frames {
+            return 0;
+        }
+        for slot in &mut self.in_buf[..pending] {
+            *slot = self
+                .consumer
+                .pop()
+                .expect("checked consumer.slots() before popping");
+        }
+        for slot in &mut self.in_buf[pending..] {
+            *slot = 0.0;
+        }
+        let out_capacity = self.out_buf.len();
+        let input = InterleavedSlice::new(&self.in_buf, 1, self.chunk_frames)
+            .expect("in_buf sized for chunk_frames");
+        let mut output = InterleavedSlice::new_mut(&mut self.out_buf, 1, out_capacity)
+            .expect("out_buf sized for output_frames_max");
+        match self
+            .resampler
+            .process_into_buffer(&input, &mut output, None)
+        {
+            Ok((_in_used, out_frames)) => {
+                let mut produced = 0;
+                for &sample in &self.out_buf[..out_frames] {
+                    if self.sink.push(sample).is_err() {
+                        self.dropped.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        produced += 1;
+                    }
+                }
+                produced
+            }
+            Err(e) => {
+                log::error!("audio capture resample flush failed: {e}");
+                0
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -697,6 +808,14 @@ mod tests {
         capture_callback(&data, 1, f32_identity, &mut sink, &meter, &dropped);
 
         assert_eq!(meter.get_queue_len(), 0);
+    }
+
+    #[test]
+    fn capture_fault_is_recorded_once() {
+        let fault = Mutex::new(None);
+        note_capture_fault(&fault, "device unplugged");
+        note_capture_fault(&fault, "later");
+        assert_eq!(fault.lock().unwrap().as_deref(), Some("device unplugged"));
     }
 
     #[test]
@@ -822,5 +941,11 @@ mod tests {
 
         let produced = drain.run();
         assert_eq!(produced, 0);
+        let flushed = drain.flush_tail();
+        assert!(
+            flushed > 0,
+            "a partial chunk must be resampled on stop, not dropped"
+        );
+        assert_eq!(drain.consumer.slots(), 0);
     }
 }

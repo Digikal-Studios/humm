@@ -101,6 +101,11 @@ fn build_buzz_fixture(path: &Path) {
         params![4000_i64, 2500_i64, "Goodbye", "Au revoir", COMPLETED_ID],
     )
     .expect("insert segment 3");
+    conn.execute(
+        "UPDATE transcription_segment SET speaker = 'Ada' WHERE text = 'Hello world'",
+        [],
+    )
+    .expect("set speaker");
 
     conn.execute(
         INSERT_TRANSCRIPTION_SQL,
@@ -354,6 +359,9 @@ fn imports_buzz_rows_and_segments_verbatim() {
     assert_eq!(options_json, None);
     assert_eq!(kind, "file");
 
+    let rows = store.get_segment_rows(completed_id).expect("segment rows");
+    assert_eq!(rows[0].speaker, "Ada");
+    assert_eq!(rows[1].speaker, "");
     let segments = store.get_segments(&completed_id).expect("segments");
     assert_eq!(
         segments,
@@ -534,4 +542,38 @@ fn corrupt_buzz_db_errors_without_marker_and_retry_after_fixing_succeeds() {
     assert_eq!(outcome.tasks, 5);
     assert_eq!(outcome.segments, 3);
     assert!(store.buzz_import_done().expect("buzz_import_done"));
+}
+
+#[test]
+fn repair_restores_speakers_only_when_text_is_unchanged() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let buzz_path = dir.path().join("Buzz.sqlite");
+    build_buzz_fixture(&buzz_path);
+    let humm_path = dir.path().join("humm.sqlite");
+    {
+        let store = SqliteStore::open(&humm_path).expect("open");
+        store.import_buzz_db(&buzz_path).expect("import");
+    }
+    {
+        let conn = Connection::open(&humm_path).expect("reopen");
+        conn.execute("UPDATE transcription_segment SET speaker = ''", [])
+            .expect("clear speakers");
+        conn.execute(
+            "UPDATE transcription_segment SET text = 'edited by hand' WHERE text = 'How are you'",
+            [],
+        )
+        .expect("edit text");
+    }
+    let store = SqliteStore::open(&humm_path).expect("reopen store");
+    let restored = store.repair_imported_speakers(&buzz_path).expect("repair");
+    assert_eq!(restored, 1);
+    let completed_id = TranscriptionId::parse(COMPLETED_ID).expect("uuid");
+    let rows = store.get_segment_rows(completed_id).expect("rows");
+    assert_eq!(rows[0].speaker, "Ada");
+    assert_eq!(rows[1].text, "edited by hand");
+    assert_eq!(rows[1].speaker, "");
+    assert_eq!(
+        store.repair_imported_speakers(&buzz_path).expect("second"),
+        0
+    );
 }

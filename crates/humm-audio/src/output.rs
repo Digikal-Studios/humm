@@ -23,6 +23,7 @@
 //! [`Sender`] and the thread's [`JoinHandle`], both `Send`. Play/pause are
 //! messages to that thread; dropping the handle stops and joins it.
 
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 
@@ -59,12 +60,25 @@ impl AudioOutput for CpalOutput {
         spec: StreamSpec,
         fill: FillCallback,
     ) -> Result<Box<dyn OutputStream>, AudioError> {
+        self.open_watching(
+            spec,
+            fill,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+    }
+
+    fn open_watching(
+        &self,
+        spec: StreamSpec,
+        fill: FillCallback,
+        device_fault: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<Box<dyn OutputStream>, AudioError> {
         let (cmd_tx, cmd_rx) = channel::<Cmd>();
         let (ready_tx, ready_rx) = channel::<Result<(), AudioError>>();
 
         let handle = thread::Builder::new()
             .name("humm-audio-output".to_string())
-            .spawn(move || run_output_thread(spec, fill, cmd_rx, ready_tx))
+            .spawn(move || run_output_thread(spec, fill, cmd_rx, ready_tx, device_fault))
             .map_err(|e| AudioError::StreamBuild {
                 detail: format!("could not spawn audio output thread: {e}"),
             })?;
@@ -139,8 +153,9 @@ fn run_output_thread(
     fill: FillCallback,
     cmd_rx: Receiver<Cmd>,
     ready_tx: Sender<Result<(), AudioError>>,
+    device_fault: Arc<std::sync::atomic::AtomicBool>,
 ) {
-    let stream = match build_stream(spec, fill) {
+    let stream = match build_stream(spec, fill, device_fault) {
         Ok(stream) => {
             if ready_tx.send(Ok(())).is_err() {
                 return; // opener gave up; nothing to run.
@@ -176,7 +191,11 @@ fn run_output_thread(
 /// Builds a `cpal` output stream for `spec`, choosing a direct or a resampling
 /// callback depending on what the default device supports. Must run on the
 /// owner thread (the returned stream is `!Send`).
-fn build_stream(spec: StreamSpec, fill: FillCallback) -> Result<cpal::Stream, AudioError> {
+fn build_stream(
+    spec: StreamSpec,
+    fill: FillCallback,
+    device_fault: Arc<std::sync::atomic::AtomicBool>,
+) -> Result<cpal::Stream, AudioError> {
     let host = crate::host::system_host()?;
     let device = host
         .default_output_device()
@@ -202,7 +221,7 @@ fn build_stream(spec: StreamSpec, fill: FillCallback) -> Result<cpal::Stream, Au
         .find(|range| range.channels() == spec.channels && range.contains_rate(spec.sample_rate))
     {
         let config: StreamConfig = range.with_sample_rate(spec.sample_rate).config();
-        return build_direct(&device, config, fill);
+        return build_direct(&device, config, fill, device_fault);
     }
 
     // 2. Resample path: pick a device configuration and resample to it.
@@ -237,7 +256,15 @@ fn build_stream(spec: StreamSpec, fill: FillCallback) -> Result<cpal::Stream, Au
     let device_rate = chosen.sample_rate();
     let device_channels = chosen.channels();
     let config: StreamConfig = chosen.config();
-    build_resampled(&device, config, spec, device_rate, device_channels, fill)
+    build_resampled(
+        &device,
+        config,
+        spec,
+        device_rate,
+        device_channels,
+        fill,
+        device_fault,
+    )
 }
 
 /// Chooses a concrete device sample rate from a supported range: a standard
@@ -255,12 +282,13 @@ fn build_direct(
     device: &cpal::Device,
     config: StreamConfig,
     mut fill: FillCallback,
+    device_fault: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<cpal::Stream, AudioError> {
     device
         .build_output_stream::<f32, _, _>(
             config,
             move |data: &mut [f32], _| fill(data),
-            |err| log::error!("audio output stream error: {err}"),
+            move |err| note_output_fault(&device_fault, &err),
             None,
         )
         .map_err(|e| AudioError::StreamBuild {
@@ -277,6 +305,7 @@ fn build_resampled(
     device_rate: u32,
     device_channels: u16,
     fill: FillCallback,
+    device_fault: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<cpal::Stream, AudioError> {
     let mut state = ResampleState::new(
         spec.sample_rate,
@@ -290,12 +319,17 @@ fn build_resampled(
         .build_output_stream::<f32, _, _>(
             config,
             move |data: &mut [f32], _| state.render(data),
-            |err| log::error!("audio output stream error: {err}"),
+            move |err| note_output_fault(&device_fault, &err),
             None,
         )
         .map_err(|e| AudioError::StreamBuild {
             detail: e.to_string(),
         })
+}
+
+fn note_output_fault(fault: &std::sync::atomic::AtomicBool, err: impl std::fmt::Display) {
+    log::error!("audio output stream error: {err}");
+    fault.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Per-stream resampling state living inside the RT callback. All buffers are

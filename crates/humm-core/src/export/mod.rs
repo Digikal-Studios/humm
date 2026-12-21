@@ -34,6 +34,25 @@ impl TextKey {
     }
 }
 
+/// Prefixes `text` with `speaker` the way Buzz does when rendering the text
+/// view and when writing an export (`file_transcriber.py` `segment_content`).
+/// An empty speaker leaves the text unchanged. Text that already starts with
+/// `"{speaker}:"` is left alone so a label baked into the text by humm's own
+/// diarizer is not written twice.
+pub fn with_speaker(speaker: &str, text: &str) -> String {
+    let speaker = speaker.trim();
+    let text = text.trim();
+    if speaker.is_empty() {
+        return text.to_string();
+    }
+    let prefix = format!("{speaker}:");
+    if text.starts_with(&prefix) {
+        text.to_string()
+    } else {
+        format!("{speaker}: {text}")
+    }
+}
+
 /// Formats a millisecond timestamp as `HH:MM:SS<sep>mmm`.
 ///
 /// Hours are zero-padded to at least 2 digits but grow past that for long

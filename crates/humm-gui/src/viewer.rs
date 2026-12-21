@@ -975,7 +975,7 @@ impl ViewerVm {
             .map(|row| Segment {
                 start: row.start,
                 end: row.end,
-                text: row.text.clone(),
+                text: humm_core::export::with_speaker(&row.speaker, &row.text),
                 translation: row.translation.clone(),
             })
             .collect()
@@ -998,7 +998,12 @@ impl ViewerVm {
                 let rows: Vec<(String, String)> = self
                     .rows
                     .iter()
-                    .map(|row| (row.text.clone(), row.translation.clone()))
+                    .map(|row| {
+                        (
+                            humm_core::export::with_speaker(&row.speaker, &row.text),
+                            row.translation.clone(),
+                        )
+                    })
                     .collect();
                 SearchResults::Rows(search_rows(&rows, self.has_translations, &query))
             }
@@ -2565,6 +2570,7 @@ mod tests {
             end: Millis(end),
             text: text.into(),
             translation: String::new(),
+            speaker: String::new(),
         }
     }
 

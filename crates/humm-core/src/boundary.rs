@@ -200,6 +200,20 @@ pub trait AudioOutput: Send + Sync {
         spec: StreamSpec,
         fill: FillCallback,
     ) -> Result<Box<dyn OutputStream>, AudioError>;
+
+    /// Opens a stream and records a device fault on `device_fault`. The
+    /// default ignores the flag and calls [`Self::open`]. A real device
+    /// sets the flag from its stream-error callback so playback can leave
+    /// the playing state when the device goes away.
+    fn open_watching(
+        &self,
+        spec: StreamSpec,
+        fill: FillCallback,
+        device_fault: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<Box<dyn OutputStream>, AudioError> {
+        let _ = device_fault;
+        self.open(spec, fill)
+    }
 }
 
 /// A handle to an open audio output stream. Dropping it stops the stream.
@@ -339,6 +353,19 @@ pub trait AudioCapture: Send {
         sink: rtrb::Producer<f32>,
         meter: Arc<MeterSnapshot>,
     ) -> Result<Box<dyn CaptureHandle>, AudioError>;
+
+    /// Like [`Self::start`], and cancels `cancel` if the device stream
+    /// errors (unplug, disconnect). The default ignores `cancel`.
+    fn start_guarded(
+        &mut self,
+        device_id: Option<&str>,
+        sink: rtrb::Producer<f32>,
+        meter: Arc<MeterSnapshot>,
+        cancel: &crate::cancel::CancelToken,
+    ) -> Result<Box<dyn CaptureHandle>, AudioError> {
+        let _ = cancel;
+        self.start(device_id, sink, meter)
+    }
 }
 
 /// A handle to an open audio capture stream. Dropping it stops the stream.
@@ -346,6 +373,12 @@ pub trait CaptureHandle: Send {
     /// Stops the capture stream (called when the handle is dropped or
     /// explicitly stopped).
     fn stop(self: Box<Self>);
+
+    /// A device error observed since the stream opened, if one unplugged
+    /// or otherwise failed. `None` when the stream is healthy.
+    fn device_error(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Parameters for a single transcription run, translated from

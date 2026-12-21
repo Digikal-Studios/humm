@@ -947,10 +947,11 @@ pub fn run_live_session(
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        match capture.start(
+        match capture.start_guarded(
             request.device_id.as_deref(),
             producer,
             Arc::clone(&request.meter),
+            cancel,
         ) {
             Ok(handle) => handle,
             Err(err) => {
@@ -1049,6 +1050,11 @@ pub fn run_live_session(
 
     // Tear the real capture down *before* announcing the session is over
     // (the ordering invariant this function's doc comment states).
+    if let Some(detail) = capture_handle.device_error() {
+        sink(SessionMessage::Error(format!(
+            "audio capture stopped: {detail}"
+        )));
+    }
     capture_handle.stop();
 
     if let Some(id) = session_id {

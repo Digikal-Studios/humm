@@ -26,6 +26,7 @@ const SELECT_TASK_COLUMNS: &str = "id, status, source, file, url, progress, erro
 /// The `humm_meta` key marking a completed [`SqliteStore::import_buzz_db`]
 /// run.
 const BUZZ_IMPORT_DONE_KEY: &str = "buzz_import_done";
+const BUZZ_SPEAKER_REPAIR_KEY: &str = "buzz_speaker_repair_done";
 
 /// Outcome of [`SqliteStore::import_buzz_db`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +103,9 @@ pub struct SegmentRow {
     pub text: String,
     /// Translated text (English); empty unless translation was requested.
     pub translation: String,
+    /// Speaker label from Buzz (or a later repair). Empty for humm's own
+    /// transcripts, which bake `Speaker N:` into [`Self::text`].
+    pub speaker: String,
 }
 
 /// The raw, unparsed column values behind a [`TaskRow`] — an intermediate
@@ -243,6 +247,56 @@ fn parse_loose_bool(value: &Value) -> bool {
 /// otherwise be parsed as `file:` URI query-string syntax; real Buzz paths
 /// (`user_data_dir("Buzz")/Buzz.sqlite`) never contain them in practice, so a
 /// full RFC 3986 encoder would be overkill here.
+fn buzz_column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool, StoreError> {
+    let sql = format!("PRAGMA buzz.table_info({table})");
+    let mut stmt = conn.prepare(&sql).map_err(query_error)?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(query_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(query_error)?;
+    Ok(names.iter().any(|name| name == column))
+}
+
+fn repair_speakers_attached(conn: &mut Connection) -> Result<usize, StoreError> {
+    let tx = conn.transaction().map_err(query_error)?;
+    let updated = if buzz_column_exists(&tx, "transcription_segment", "speaker")? {
+        tx.execute(
+            "UPDATE transcription_segment AS h
+             SET speaker = (
+                 SELECT COALESCE(b.speaker, '')
+                 FROM buzz.transcription_segment AS b
+                 WHERE b.transcription_id = h.transcription_id
+                   AND b.start_time = h.start_time
+                   AND b.end_time = h.end_time
+                   AND b.text = h.text
+                   AND COALESCE(b.speaker, '') != ''
+                 LIMIT 1
+             )
+             WHERE COALESCE(h.speaker, '') = ''
+               AND EXISTS (
+                 SELECT 1 FROM buzz.transcription_segment AS b
+                 WHERE b.transcription_id = h.transcription_id
+                   AND b.start_time = h.start_time
+                   AND b.end_time = h.end_time
+                   AND b.text = h.text
+                   AND COALESCE(b.speaker, '') != ''
+               )",
+            [],
+        )
+        .map_err(query_error)?
+    } else {
+        0
+    };
+    tx.execute(
+        "INSERT INTO humm_meta (key, value) VALUES (?1, ?2)",
+        params![BUZZ_SPEAKER_REPAIR_KEY, now_iso()],
+    )
+    .map_err(query_error)?;
+    tx.commit().map_err(query_error)?;
+    Ok(updated)
+}
+
 fn buzz_attach_uri(path: &Path) -> String {
     let raw = path.to_string_lossy();
     if raw.contains('%') || raw.contains('?') || raw.contains('#') {
@@ -537,10 +591,15 @@ impl SqliteStore {
             // histories; not worth a batching scheme for this one-time,
             // one-user import.
             let placeholders = vec!["?"; new_ids.len()].join(", ");
+            let speaker_expr = if buzz_column_exists(&tx, "transcription_segment", "speaker")? {
+                "COALESCE(speaker, '')"
+            } else {
+                "''"
+            };
             let sql = format!(
                 "INSERT INTO transcription_segment \
-                 (end_time, start_time, text, translation, transcription_id) \
-                 SELECT end_time, start_time, text, translation, transcription_id \
+                 (end_time, start_time, text, translation, transcription_id, speaker) \
+                 SELECT end_time, start_time, text, translation, transcription_id, {speaker_expr} \
                  FROM buzz.transcription_segment \
                  WHERE transcription_id IN ({placeholders}) \
                  ORDER BY id"
@@ -562,6 +621,38 @@ impl SqliteStore {
             tasks,
             segments,
         })
+    }
+
+    /// Fills empty `speaker` values on rows already imported before the
+    /// column existed. Matches Buzz by transcription id, start, end, and
+    /// exact text, and skips a row whose text no longer matches (the user
+    /// edited it) or whose speaker is already set. Runs once. If `buzz_db`
+    /// is missing, returns 0 and leaves the marker unset so a later restore
+    /// can still repair.
+    pub fn repair_imported_speakers(&self, buzz_db: &Path) -> Result<usize, StoreError> {
+        if !buzz_db.is_file() {
+            return Ok(0);
+        }
+        let mut conn = self.lock();
+        let already: Option<String> = conn
+            .query_row(
+                "SELECT value FROM humm_meta WHERE key = ?1",
+                params![BUZZ_SPEAKER_REPAIR_KEY],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(query_error)?;
+        if already.is_some() {
+            return Ok(0);
+        }
+        conn.execute(
+            "ATTACH DATABASE ?1 AS buzz",
+            params![buzz_attach_uri(buzz_db)],
+        )
+        .map_err(query_error)?;
+        let outcome = repair_speakers_attached(&mut conn);
+        let _ = conn.execute("DETACH DATABASE buzz", []);
+        outcome
     }
 
     /// Fetches one task's row by id; `Ok(None)` if it doesn't exist.
@@ -985,7 +1076,7 @@ impl SqliteStore {
         let conn = self.lock();
         let mut stmt = conn
             .prepare(
-                "SELECT id, start_time, end_time, text, translation \
+                "SELECT id, start_time, end_time, text, translation, COALESCE(speaker, '') \
                  FROM transcription_segment WHERE transcription_id = ?1 ORDER BY id ASC",
             )
             .map_err(query_error)?;
@@ -997,6 +1088,7 @@ impl SqliteStore {
                     end: Millis(row.get(2)?),
                     text: row.get(3)?,
                     translation: row.get(4)?,
+                    speaker: row.get(5)?,
                 })
             })
             .map_err(query_error)?;
@@ -2929,7 +3021,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
 
         let (file, last_export_folder): (Option<String>, Option<String>) = conn
             .query_row(
@@ -2968,7 +3060,7 @@ mod tests {
             err,
             StoreError::SchemaTooNew {
                 found: 99,
-                supported: 2,
+                supported: 3,
                 ..
             }
         ));

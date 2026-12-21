@@ -1311,7 +1311,7 @@ impl Runner {
                 Terminal::Completed(outcome, ctx) => {
                     // Buzz drops a result that arrives after delete/cancel
                     // (`main_window.py` `on_task_completed`).
-                    if !self.store.deleted_or_canceled(&id).unwrap_or(false) {
+                    if self.should_persist_terminal(id) {
                         if let Err(err) = self.store.mark_completed(&id, &outcome.segments) {
                             self.store_write_failed(id, "mark_completed", &err);
                         }
@@ -1345,7 +1345,7 @@ impl Runner {
                 Terminal::Failed(message) => {
                     // Buzz `on_task_error` ignores a late failure after
                     // delete or cancel (`main_window.py`).
-                    if !self.store.deleted_or_canceled(&id).unwrap_or(false) {
+                    if self.should_persist_terminal(id) {
                         if let Err(err) = self.store.mark_failed(&id, &message) {
                             self.store_write_failed(id, "mark_failed", &err);
                         }
@@ -1356,7 +1356,7 @@ impl Runner {
                     }
                 }
                 Terminal::Skipped(segments) => {
-                    if !self.store.deleted_or_canceled(&id).unwrap_or(false) {
+                    if self.should_persist_terminal(id) {
                         if let Err(err) = self.store.mark_skipped(&id, &segments) {
                             self.store_write_failed(id, "mark_skipped", &err);
                         }
@@ -1407,6 +1407,19 @@ impl Runner {
 
     /// Logs and emits [`TaskEventKind::StoreWriteFailed`] for a store write
     /// that failed at `operation` (ADR-018).
+    /// Whether a finished task should still be written. A store error is
+    /// fail-closed: saving could resurrect a row the delete check could not
+    /// read. The error is reported as a store-write failure.
+    fn should_persist_terminal(&self, id: TranscriptionId) -> bool {
+        match self.store.deleted_or_canceled(&id) {
+            Ok(gone) => !gone,
+            Err(err) => {
+                self.store_write_failed(id, "deleted_or_canceled", &err);
+                false
+            }
+        }
+    }
+
     fn store_write_failed(&self, id: TranscriptionId, operation: &str, err: &StoreError) {
         emit_store_write_failed(&self.subscribers, id, operation, err);
     }
@@ -1659,7 +1672,7 @@ impl Runner {
                         Some(ensurer) => {
                             self.ensure_tiny_lang_detect_model(id, ensurer.as_ref(), token)
                         }
-                        None => None,
+                        None => self.download_tiny_lang_detect_model(id, token),
                     }
                 }
                 None => None,
@@ -1775,14 +1788,22 @@ impl Runner {
         self.engine_cache = Some((model, engine));
 
         match result {
-            Ok(outcome) => Terminal::Completed(
-                outcome,
-                Box::new(PostCompleteContext {
-                    input_path: job.input,
-                    postproc: postproc_cfg,
-                    detected_language,
-                }),
-            ),
+            Ok(outcome) => {
+                if outcome.input_path != job.input
+                    && let Err(err) = self.store.update_file(&id, &outcome.input_path)
+                {
+                    self.store_write_failed(id, "update_file", &err);
+                }
+                let input_path = outcome.input_path.clone();
+                Terminal::Completed(
+                    outcome,
+                    Box::new(PostCompleteContext {
+                        input_path,
+                        postproc: postproc_cfg,
+                        detected_language,
+                    }),
+                )
+            }
             Err(err) => classify(err),
         }
     }
@@ -1992,6 +2013,28 @@ impl Runner {
         }
     }
 
+    /// Downloads the tiny ggml when language detection needs it and no
+    /// `ArtifactEnsurer` is wired (the CLI resolves the task model itself
+    /// and leaves `artifacts` unset). CoreML is not required for detection.
+    fn download_tiny_lang_detect_model(
+        &self,
+        id: TranscriptionId,
+        token: &CancelToken,
+    ) -> Option<PathBuf> {
+        let downloader = crate::models::download::ModelDownloader::new(self.model_root.clone());
+        let mut on_progress = model_download_progress_fn(Arc::clone(&self.subscribers), id);
+        match downloader.ensure_model(ModelSize::Tiny, false, &mut on_progress, token) {
+            Ok(path) => Some(path),
+            Err(err) => {
+                log::warn!(
+                    "language detection: failed to download the tiny model, skipping \
+                     detection for this task: {err}"
+                );
+                None
+            }
+        }
+    }
+
     /// Downloads a URL input into `media_dir/<id>/`, emitting `DownloadProgress`
     /// events (only while the total is known) and recording the local path via
     /// `update_file`. A raw title, when the fetcher reports one, is stored
@@ -2034,7 +2077,13 @@ impl Runner {
 
         let fetched = match fetcher.fetch(url, &dest, &mut progress, token) {
             Ok(fetched) => fetched,
-            Err(err) => return Err(classify(CoreError::from(err))),
+            Err(err) => {
+                // `update_file` has not recorded this directory. Remove it so
+                // a canceled or failed fetch does not leave `.part` files
+                // (Buzz downloads into a TemporaryDirectory).
+                let _ = std::fs::remove_dir_all(&dest);
+                return Err(classify(CoreError::from(err)));
+            }
         };
 
         if let Some(title) = fetched.title.as_deref().filter(|title| !title.is_empty())
@@ -2221,6 +2270,7 @@ mod tests {
         // task sharing this same `FakeStore`) — exercises the
         // `on_complete` chain's own panic containment.
         panic_in_replace_task_segments: bool,
+        fail_deleted_check: bool,
     }
 
     impl FakeStore {
@@ -2230,6 +2280,16 @@ mod tests {
     }
 
     impl TaskStore for FakeStore {
+        fn deleted_or_canceled(&self, id: &TranscriptionId) -> Result<bool, StoreError> {
+            if self.fail_deleted_check {
+                return Err(StoreError::Query {
+                    detail: "deleted check boom".into(),
+                });
+            }
+            let _ = id;
+            Ok(false)
+        }
+
         fn create_task(
             &self,
             id: &TranscriptionId,
@@ -2868,6 +2928,7 @@ mod tests {
         replace_gate: Option<Gate>,
         // See `FakeStore::panic_in_replace_task_segments`'s doc comment.
         panic_in_replace_task_segments: bool,
+        fail_deleted_check: bool,
         // M8 pre-transcription seam (`RunnerDeps::isolator`/`reducer`/
         // `lang_detector`) — `None` (the default) means the seam never runs,
         // exactly like every other pre-M8 caller.
@@ -2901,6 +2962,7 @@ mod tests {
             segments: Arc::new(Mutex::new(cfg.initial_segments)),
             replace_gate: cfg.replace_gate,
             panic_in_replace_task_segments: cfg.panic_in_replace_task_segments,
+            fail_deleted_check: cfg.fail_deleted_check,
         };
         let decoder = FakeDecoder {
             pcm: Pcm::new(vec![0.0; 16_000]),
@@ -3116,6 +3178,38 @@ mod tests {
     }
 
     // -- Tests ---------------------------------------------------------------
+
+    #[test]
+    fn store_error_on_deleted_check_does_not_save_the_transcript() {
+        let (q, h) = build(Cfg {
+            scripts: vec![EngineScript::Emit {
+                progress: vec![],
+                segments: vec![seg("alpha")],
+            }],
+            fail_deleted_check: true,
+            ..Cfg::default()
+        });
+        let rx = q.subscribe();
+        let id = TranscriptionId::new();
+        q.enqueue(id, path_task(h.input_file("a.mp3")), Source::FileImport);
+        q.finish().expect("finish");
+        let events = drain(&rx);
+        let calls = h.store_calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|call| matches!(call, StoreCall::Completed(..))),
+            "a failed deleted-or-canceled check must not mark the row completed"
+        );
+        assert!(events.iter().any(|event| {
+            event.task_id == id
+                && matches!(
+                    &event.kind,
+                    TaskEventKind::StoreWriteFailed { operation, .. }
+                        if operation == "deleted_or_canceled"
+                )
+        }));
+    }
 
     #[test]
     fn two_tasks_run_fifo_one_at_a_time_with_ordered_statuses_and_events() {

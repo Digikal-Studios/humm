@@ -166,6 +166,12 @@ impl FfmpegFrameStream {
         };
         // RGBA: 4 bytes/pixel (deviations ledger #10; Buzz's rgb24 is 3).
         let frame_size = info.width as usize * info.height as usize * 4;
+        if frame_size == 0 {
+            let _ = child.kill();
+            return Err(MediaError::DecodeFailed {
+                detail: "video frame size is zero".to_string(),
+            });
+        }
 
         let state = Arc::new(SharedState {
             frames: Mutex::new(VecDeque::new()),

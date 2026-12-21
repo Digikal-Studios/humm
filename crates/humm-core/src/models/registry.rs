@@ -232,16 +232,20 @@ pub enum CoremlState {
     Missing,
 }
 
+fn regular_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|meta| meta.is_file())
+        .unwrap_or(false)
+}
+
 /// Classifies `size`'s CoreML encoder into a [`CoremlState`] by inspecting the
 /// cache at `root`. `Complete` takes precedence over `KnownAbsent` (a real
 /// extracted encoder wins over a stale negative marker, should both exist).
+/// A symlink is not a complete sentinel: `is_file` follows links.
 pub fn coreml_state(root: &Path, size: ModelSize) -> CoremlState {
-    if coreml_encoder_dir(root, size)
-        .join(SENTINEL_SUFFIX)
-        .is_file()
-    {
+    if regular_file(&coreml_encoder_dir(root, size).join(SENTINEL_SUFFIX)) {
         CoremlState::Complete
-    } else if coreml_no_encoder_marker(root, size).is_file() {
+    } else if regular_file(&coreml_no_encoder_marker(root, size)) {
         CoremlState::KnownAbsent
     } else {
         CoremlState::Missing
@@ -711,6 +715,21 @@ mod tests {
         assert_eq!(
             coreml_state(dir.path(), ModelSize::Small),
             CoremlState::Complete
+        );
+    }
+
+    #[test]
+    fn coreml_state_missing_when_sentinel_is_a_symlink() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let encoder_dir = coreml_encoder_dir(dir.path(), ModelSize::Small);
+        std::fs::create_dir(&encoder_dir).expect("mkdir encoder dir");
+        let weights = dir.path().join("ggml-small.bin");
+        std::fs::write(&weights, b"weights").expect("weights");
+        std::os::unix::fs::symlink("../ggml-small.bin", encoder_dir.join(SENTINEL_SUFFIX))
+            .expect("symlink");
+        assert_eq!(
+            coreml_state(dir.path(), ModelSize::Small),
+            CoremlState::Missing
         );
     }
 

@@ -426,7 +426,14 @@ fn acquire_instance_lock_or_fallback() -> (Option<InstanceGuard>, bool) {
 /// row is flipped like any other (Task 4 contract).
 fn import_buzz_history(store: &SqliteStore) {
     match store.buzz_import_done() {
-        Ok(true) => return,
+        Ok(true) => {
+            if let Some(buzz_db) = paths::buzz_sqlite_path()
+                && let Err(err) = store.repair_imported_speakers(&buzz_db)
+            {
+                log::warn!("could not repair imported speaker names: {err}");
+            }
+            return;
+        }
         Ok(false) => {}
         Err(err) => {
             log::warn!("could not check Buzz-import state (skipping import): {err}");

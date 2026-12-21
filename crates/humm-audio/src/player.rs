@@ -151,6 +151,9 @@ struct Shared {
     packed: AtomicU64,
     /// Whether the `fill` callback is consuming frames (vs. emitting silence).
     playing: AtomicBool,
+    /// Set when the output device reports a stream error. [`Player::is_playing`]
+    /// treats that as stopped so the clock does not keep running after an unplug.
+    device_fault: Arc<AtomicBool>,
     /// Playback speed as `f32` bits (see [`f32::to_bits`]).
     speed_bits: AtomicU32,
     /// Loop start frame, or [`NO_LOOP`].
@@ -293,6 +296,7 @@ impl Player {
             total_frames,
             packed: AtomicU64::new(pack(0, 0)),
             playing: AtomicBool::new(false),
+            device_fault: Arc::new(AtomicBool::new(false)),
             speed_bits: AtomicU32::new(1.0f32.to_bits()),
             loop_start: AtomicI64::new(NO_LOOP),
             loop_end: AtomicI64::new(NO_LOOP),
@@ -303,7 +307,8 @@ impl Player {
             channels: channels_u16,
         };
         let fill = make_fill(shared.clone());
-        let stream = output.open(spec, fill)?;
+        let fault = Arc::clone(&shared.device_fault);
+        let stream = output.open_watching(spec, fill, fault)?;
 
         Ok(Player {
             shared,
@@ -420,7 +425,8 @@ impl Player {
     /// Whether playback is currently consuming frames. Flips to `false` on its
     /// own when playback reaches end-of-media.
     pub fn is_playing(&self) -> bool {
-        self.shared.playing.load(Ordering::Relaxed)
+        !self.shared.device_fault.load(Ordering::Relaxed)
+            && self.shared.playing.load(Ordering::Relaxed)
     }
 
     /// The current playback speed.
@@ -469,6 +475,11 @@ fn make_fill(shared: Arc<Shared>) -> FillCallback {
     let mut last_seen_packed: u64 = pack(0, 0);
 
     Box::new(move |out: &mut [f32]| {
+        if shared.device_fault.load(Ordering::Relaxed) {
+            out.fill(0.0);
+            shared.playing.store(false, Ordering::Relaxed);
+            return;
+        }
         let ch = shared.channels;
         if ch == 0 || shared.total_frames == 0 {
             out.fill(0.0);
@@ -670,6 +681,17 @@ mod tests {
 
         let expected: Vec<f32> = (190..200).chain(100..110).map(|i| i as f32).collect();
         assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn device_fault_stops_playback_and_emits_silence() {
+        let mut h = Harness::ramp(100, 1);
+        h.player.play();
+        assert!(h.player.is_playing());
+        h.player.shared.device_fault.store(true, Ordering::Relaxed);
+        assert!(!h.player.is_playing());
+        let out = h.pull(4);
+        assert!(out.iter().all(|sample| *sample == 0.0));
     }
 
     #[test]

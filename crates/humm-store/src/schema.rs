@@ -1,11 +1,10 @@
 //! Schema DDL and the migration that applies it.
 //!
-//! `transcription` and `transcription_segment` reproduce Buzz's
-//! `buzz/schema.sql` verbatim (column-for-column), so a future one-time
-//! `Buzz.sqlite` import (Q-6) can map rows directly. `options_json`, `kind`,
-//! and `last_export_folder` are humm's own additions
+//! `transcription` and `transcription_segment` follow Buzz's `buzz/schema.sql`.
+//! `speaker` is Buzz's column (schema v3). `options_json`, `kind`, and
+//! `last_export_folder` are humm's own additions
 //! (`docs/design/ARCHITECTURE.md` §5; `last_export_folder` per M4's
-//! transcript viewer, UX_SPEC J-6).
+//! transcript viewer, UX_SPEC J-6). Buzz's `metadata` column is not stored.
 
 use std::path::Path;
 
@@ -15,7 +14,7 @@ use humm_core::error::StoreError;
 
 /// The current schema version this build understands. Bumped whenever
 /// [`migrate`] gains a new arm.
-const CURRENT_SCHEMA_VERSION: i64 = 2;
+const CURRENT_SCHEMA_VERSION: i64 = 3;
 
 /// The schema v2 DDL, applied once (in full) when `PRAGMA user_version` is
 /// `0` — i.e. a brand-new database skips straight to v2 rather than
@@ -37,6 +36,7 @@ CREATE TABLE IF NOT EXISTS transcription_segment (
     id INTEGER PRIMARY KEY, end_time INT DEFAULT 0, start_time INT DEFAULT 0,
     text TEXT NOT NULL, translation TEXT DEFAULT '',
     transcription_id TEXT,
+    speaker TEXT DEFAULT '',
     FOREIGN KEY (transcription_id) REFERENCES transcription(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_transcription_id ON transcription_segment(transcription_id);
@@ -47,11 +47,9 @@ CREATE TABLE IF NOT EXISTS humm_meta (key TEXT PRIMARY KEY, value TEXT);
 /// error) to [`CURRENT_SCHEMA_VERSION`] if needed.
 ///
 /// Reads `PRAGMA user_version`: `0` (a fresh database) executes the full
-/// [`SCHEMA_V2`] DDL and sets the version to `2`; `1` (a pre-M4 database)
-/// adds the `last_export_folder` column via `ALTER TABLE` and sets the
-/// version to `2`; `2` (already current) is a no-op. Any higher value is
-/// rejected as [`StoreError::SchemaTooNew`] — a forward-compat guard against
-/// an older humm binary opening a database written by a newer one.
+/// [`SCHEMA_V2`] DDL (including `speaker`) and sets the version to `3`; `1`
+/// adds `last_export_folder` and `speaker`; `2` adds `speaker`. Any higher
+/// value is rejected as [`StoreError::SchemaTooNew`].
 pub(crate) fn migrate(conn: &Connection, path: &Path) -> Result<(), StoreError> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -68,13 +66,25 @@ pub(crate) fn migrate(conn: &Connection, path: &Path) -> Result<(), StoreError> 
             set_user_version(conn, CURRENT_SCHEMA_VERSION)
         }
         1 => {
-            conn.execute_batch("ALTER TABLE transcription ADD COLUMN last_export_folder TEXT;")
-                .map_err(|err| StoreError::Query {
-                    detail: format!("migrating schema v1 to v2: {err}"),
-                })?;
+            conn.execute_batch(
+                "ALTER TABLE transcription ADD COLUMN last_export_folder TEXT;
+                 ALTER TABLE transcription_segment ADD COLUMN speaker TEXT DEFAULT '';",
+            )
+            .map_err(|err| StoreError::Query {
+                detail: format!("migrating schema v1 to v3: {err}"),
+            })?;
             set_user_version(conn, CURRENT_SCHEMA_VERSION)
         }
-        2 => Ok(()),
+        2 => {
+            conn.execute_batch(
+                "ALTER TABLE transcription_segment ADD COLUMN speaker TEXT DEFAULT '';",
+            )
+            .map_err(|err| StoreError::Query {
+                detail: format!("migrating schema v2 to v3: {err}"),
+            })?;
+            set_user_version(conn, CURRENT_SCHEMA_VERSION)
+        }
+        3 => Ok(()),
         other => Err(StoreError::SchemaTooNew {
             found: other,
             supported: CURRENT_SCHEMA_VERSION,

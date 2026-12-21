@@ -828,7 +828,14 @@ pub fn init_with(deps: TestDeps) -> Services {
 /// like any other. Zero-task success and an already-done skip return `None`.
 fn import_buzz_history(store: &SqliteStore) -> Option<BuzzImportNotice> {
     match store.buzz_import_done() {
-        Ok(true) => return None,
+        Ok(true) => {
+            if let Some(buzz_db) = paths::buzz_sqlite_path()
+                && let Err(err) = store.repair_imported_speakers(&buzz_db)
+            {
+                log::warn!("could not repair imported speaker names: {err}");
+            }
+            return None;
+        }
         Ok(false) => {}
         Err(err) => {
             log::warn!("could not check Buzz-import state (skipping import): {err}");

@@ -1,8 +1,5 @@
--- Copied VERBATIM from /Users/jawad/RustroverProjects/buzz/buzz/schema.sql
--- (Buzz's own schema — the ground truth for what a real Buzz.sqlite
--- contains). Used only to build a fixture database for the one-time
--- Buzz.sqlite import test (Q-6, F-029); do not hand-edit — re-copy from
--- source if Buzz's schema ever changes.
+-- Buzz `buzz/schema.sql` at d09fedf, the segment `speaker` and `metadata`
+-- columns included. Used to build the one-time Buzz.sqlite import fixture.
 
 CREATE TABLE transcription (
     id TEXT PRIMARY KEY,
@@ -35,6 +32,8 @@ CREATE TABLE transcription_segment (
     text TEXT NOT NULL,
     translation TEXT DEFAULT '',
     transcription_id TEXT,
+    speaker TEXT DEFAULT '',
+    metadata TEXT DEFAULT '[]',
     FOREIGN KEY (transcription_id) REFERENCES transcription(id) ON DELETE CASCADE
 );
 CREATE INDEX idx_transcription_id ON transcription_segment(transcription_id);

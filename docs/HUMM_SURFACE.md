@@ -441,7 +441,7 @@ pre-transcription chain isolation → `noise_reduction` → `language_detection`
 | `transcript_resizer` | F-116 | `enabled` (false), `merge_by_gap`, `merge_gap_seconds`, `split_by_punctuation`, `punctuation`, `split_by_max_length`, `max_length` |
 | `ai_summary` | F-111 | `enabled` (false), `api_url`, `model`, `prompt`, `save_to_notes`, `save_to_file`, `output_folder` — **the key is not here**, it is the keyring entry in §6's table |
 | `export_docx` | F-113 | `enabled` (false), `output_folder`, `include_timestamps` |
-| `language_detection` (M8) | F-114 | `enabled` (false), `download_tiny_if_missing` (**true**) — whether the `tiny` model is fetched automatically when no already-downloaded model is available to detect with |
+| `language_detection` (M8) | F-114 | `enabled` (false), `download_tiny_if_missing` (**true**) — whether the `tiny` model is fetched automatically when no already-downloaded model is available to detect with. The CLI downloads that file itself when the flag is set; it does not need a separate artifact ensurer. |
 
 A hook failure is logged and reported in the `post_processed` event's `errors`
 array (§3); it **never** fails the transcription. Both binaries read this

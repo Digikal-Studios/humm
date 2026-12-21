@@ -2,7 +2,7 @@
 
 Ground truth: Buzz source at `/Users/jawad/RustroverProjects/buzz`. IDs are stable and referenced by `PARITY_MATRIX.md`. Format per feature: what it does / how invoked / inputs / outputs / errors & edges / source.
 
-Behavior target is current Buzz `main` `1a6b8895e957da7cf6a9f2b7679230e3b5495334`. This inventory was written against v1.4.5 `aaf98634cd354be207e00cc5aaa1bfbd9e19cf22`. Later rows and the review-findings pass re-read Buzz `main` where a behavior changed. Known gaps are in `docs/review/ledger.md` and `docs/review/buzz-main-gaps.md`. The CI fixture pin stays on `aaf98634`.
+Behavior target is current Buzz `main` `d09fedf38f433e9ea9c58f0cb693623e7dc0b9fd`. This inventory was written against v1.4.5 `aaf98634cd354be207e00cc5aaa1bfbd9e19cf22`. Later rows and the review-findings passes re-read Buzz `main` where a behavior changed. `d09fedf` is the transcript-search commit (composed and decomposed Hangul). Known gaps are in `docs/review/ledger.md` and `docs/review/buzz-main-gaps.md`. The CI fixture pin stays on `aaf98634`.
 
 ID blocks: F-00x app & platform · F-02x import & file transcription · F-04x backends & models · F-06x live recording · F-08x transcript viewer · F-10x preferences · F-11x plugins.
 
