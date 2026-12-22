@@ -353,17 +353,24 @@ pub enum SideEffect {
         text: String,
         replace: bool,
     },
+    /// Ends the worker after every earlier job. Sent by [`SideEffectWorker::finish`]
+    /// so a translation callback that still holds a sender cannot keep the
+    /// worker blocked in `recv`.
+    Shutdown,
 }
 
 /// Owns the export sink and upload client for one session and applies
 /// [`SideEffect`] jobs in order on its own thread.
-struct SideEffectWorker {
+pub(crate) struct SideEffectWorker {
     tx: Option<mpsc::Sender<SideEffect>>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl SideEffectWorker {
-    fn spawn(export: Option<Arc<ExportSink>>, upload: Option<Arc<dyn LiveUpload>>) -> Self {
+    pub(crate) fn spawn(
+        export: Option<Arc<ExportSink>>,
+        upload: Option<Arc<dyn LiveUpload>>,
+    ) -> Self {
         let (tx, rx) = mpsc::channel::<SideEffect>();
         let handle = std::thread::Builder::new()
             .name("humm-live-side-effects".to_string())
@@ -392,6 +399,7 @@ impl SideEffectWorker {
                                 upload.translation(&text, replace);
                             }
                         }
+                        SideEffect::Shutdown => break,
                     }
                 }
             })
@@ -402,12 +410,14 @@ impl SideEffectWorker {
         }
     }
 
-    fn sender(&self) -> Option<mpsc::Sender<SideEffect>> {
+    pub(crate) fn sender(&self) -> Option<mpsc::Sender<SideEffect>> {
         self.tx.clone()
     }
 
-    fn finish(mut self) {
-        self.tx.take();
+    pub(crate) fn finish(mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(SideEffect::Shutdown);
+        }
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -572,6 +582,12 @@ pub struct LiveSessionRequest {
     /// same client. `None` when upload is disabled, or when a test leaves
     /// construction to [`Self::upload_url`].
     pub upload: Option<Arc<dyn LiveUpload>>,
+    /// Side-effect sender shared with the translation callback. `None` when
+    /// the session thread should spawn its own worker, which is what tests do.
+    pub side_effects: Option<mpsc::Sender<SideEffect>>,
+    /// Worker owned by the session thread. `None` lets the session thread
+    /// spawn one when export or upload is enabled.
+    pub(crate) side_effect_worker: Option<SideEffectWorker>,
     /// The shared meter telemetry -- the *same* `Arc` the recording window's
     /// meter widget reads every repaint (spec §2.5).
     pub meter: Arc<MeterSnapshot>,
@@ -1040,12 +1056,16 @@ pub fn run_live_session(
     if let Some(upload) = &upload {
         upload.clear();
     }
-    let owned_worker = if export.is_some() || upload.is_some() {
-        Some(SideEffectWorker::spawn(export.clone(), upload.clone()))
-    } else {
-        None
-    };
-    let side_effects = owned_worker.as_ref().and_then(SideEffectWorker::sender);
+    let owned_worker = request.side_effect_worker.or_else(|| {
+        if export.is_some() || upload.is_some() {
+            Some(SideEffectWorker::spawn(export.clone(), upload.clone()))
+        } else {
+            None
+        }
+    });
+    let side_effects = request
+        .side_effects
+        .or_else(|| owned_worker.as_ref().and_then(SideEffectWorker::sender));
 
     let (producer, consumer) = rtrb::RingBuffer::<f32>::new(SESSION_RING_CAPACITY);
     // `AudioCapture::start` needs `&mut self`, so this thread locks the
@@ -1201,13 +1221,14 @@ pub fn run_live_session(
             }),
         }
     }
-    sink(SessionMessage::Stopped { measurement });
-    // Drop the applier's sender clone so the side-effect thread sees the
-    // channel close and `finish` can join it.
+    // Finish export and upload before Stopped. The UI treats Stopped as the
+    // moment another recording may start, and a new session must not share
+    // export files or the upload clear with the previous worker.
     applier.borrow_mut().side_effects = None;
     if let Some(worker) = owned_worker {
         worker.finish();
     }
+    sink(SessionMessage::Stopped { measurement });
 }
 
 #[cfg(test)]
@@ -1894,6 +1915,8 @@ mod tests {
             export_sink: None,
             upload_url: None,
             upload: None,
+            side_effects: None,
+            side_effect_worker: None,
             meter: Arc::new(MeterSnapshot::new()),
             translation_enqueue: None,
             api_config: None,

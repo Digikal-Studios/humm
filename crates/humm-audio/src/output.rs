@@ -347,10 +347,7 @@ fn build_resampled(
         .build_output_stream::<f32, _, _>(
             config,
             move |data: &mut [f32], _| {
-                if discard_pending.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                    state.discard_pending();
-                }
-                state.render(data);
+                state.render_with_discard(data, &discard_pending);
             },
             move |err| note_output_fault(&device_fault, &err),
             None,
@@ -431,14 +428,29 @@ impl ResampleState {
     }
 
     /// Fills one device buffer (`device_channels`-interleaved) from the
-    /// resampled stream, refilling from `fill` as needed.
-    fn render(&mut self, data: &mut [f32]) {
+    /// resampled stream, refilling from `fill` as needed. A seek that lands
+    /// before this call drops the leftover pre-seek chunk. A seek that lands
+    /// while a refill is reading keeps that chunk, because the fill already
+    /// read from the published seek target.
+    fn render_with_discard(
+        &mut self,
+        data: &mut [f32],
+        discard_pending: &std::sync::atomic::AtomicBool,
+    ) {
+        if discard_pending.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.discard_pending();
+        }
         let frames_wanted = data.len() / self.device_channels;
         let mut written = 0;
 
         while written < frames_wanted {
             if self.frames_available() == 0 {
                 self.refill();
+                // A seek that landed during this refill already moved the
+                // read position, so the chunk just filled is the seek target.
+                // Dropping it would skip the start of the requested audio.
+                // Clear the flag so the next callback does not discard it.
+                let _ = discard_pending.swap(false, std::sync::atomic::Ordering::Relaxed);
                 // A resampler that produced nothing (shouldn't happen with a
                 // fixed-output engine) must not spin the callback forever.
                 if self.frames_available() == 0 {
@@ -590,7 +602,7 @@ mod tests {
         for _ in 0..40 {
             for &frames in &buffer_sizes {
                 let mut data = vec![0.0f32; frames]; // 1 device channel
-                state.render(&mut data);
+                state.render_with_discard(&mut data, &std::sync::atomic::AtomicBool::new(false));
                 if data.iter().any(|&s| s.abs() > 1e-4) {
                     saw_nonsilence = true;
                 }
@@ -630,15 +642,54 @@ mod tests {
         });
         let mut state = ResampleState::new(48_000, 48_000, 1, 1, fill).expect("resampler");
         let mut first = vec![0.0f32; 64];
-        state.render(&mut first);
+        state.render_with_discard(&mut first, &std::sync::atomic::AtomicBool::new(false));
 
         phase.store(10_000, AtomicOrdering::Relaxed);
         state.discard_pending();
         let mut after = vec![0.0f32; 64];
-        state.render(&mut after);
+        state.render_with_discard(&mut after, &std::sync::atomic::AtomicBool::new(false));
         assert!(
             after.iter().any(|sample| *sample >= 9_000.0),
             "seek still played the pre-seek chunk: {after:?}"
+        );
+    }
+
+    #[test]
+    fn a_seek_during_refill_does_not_drop_the_first_post_seek_chunk() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
+
+        let phase = Arc::new(AtomicUsize::new(0));
+        let discard = Arc::new(AtomicBool::new(false));
+        let phase_in_fill = Arc::clone(&phase);
+        let discard_in_fill = Arc::clone(&discard);
+        let fill: FillCallback = Box::new(move |buf: &mut [f32]| {
+            // The second fill is the one a seek races: publish the new
+            // position and the discard flag while this refill is in flight.
+            if phase_in_fill.load(AtomicOrdering::Relaxed) > 0
+                && phase_in_fill.load(AtomicOrdering::Relaxed) < 10_000
+            {
+                phase_in_fill.store(10_000, AtomicOrdering::Relaxed);
+                discard_in_fill.store(true, AtomicOrdering::Relaxed);
+            }
+            let start = phase_in_fill.load(AtomicOrdering::Relaxed);
+            for (i, sample) in buf.iter_mut().enumerate() {
+                *sample = (start + i) as f32;
+            }
+            phase_in_fill.fetch_add(buf.len(), AtomicOrdering::Relaxed);
+        });
+        let mut state = ResampleState::new(48_000, 48_000, 1, 1, fill).expect("resampler");
+        // One refill produces up to 1024 frames. Drain that chunk so the next
+        // render has to refill, which is when the simulated seek lands.
+        let mut first = vec![0.0f32; 1024];
+        state.render_with_discard(&mut first, &discard);
+        let mut second = vec![0.0f32; 64];
+        state.render_with_discard(&mut second, &discard);
+        assert!(
+            second
+                .iter()
+                .any(|sample| (10_000.0..10_200.0).contains(sample)),
+            "post-seek audio was skipped: {second:?}"
         );
     }
 }

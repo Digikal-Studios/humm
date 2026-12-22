@@ -3176,6 +3176,17 @@ impl HummApp {
             .clone()
             .map(|url| Arc::from(self.recording_deps.upload_factory.build(url)));
         let session_name = live_session::live_session_name(chrono::Local::now().naive_local());
+        let side_effect_worker = if export_sink.is_some() || upload.is_some() {
+            Some(live_session::SideEffectWorker::spawn(
+                export_sink.clone(),
+                upload.clone(),
+            ))
+        } else {
+            None
+        };
+        let side_effects = side_effect_worker
+            .as_ref()
+            .and_then(live_session::SideEffectWorker::sender);
 
         // F-063 live-translation wiring: build the worker (and its enqueue
         // handle) iff translation is enabled, a model is configured, and an
@@ -3194,7 +3205,7 @@ impl HummApp {
             mode,
             &recording_settings,
             export_sink.clone(),
-            upload.clone(),
+            side_effects.clone(),
             ctx,
         );
 
@@ -3233,6 +3244,8 @@ impl HummApp {
             export_sink,
             upload_url,
             upload,
+            side_effects,
+            side_effect_worker,
             meter,
             translation_enqueue,
             api_config,
@@ -3281,7 +3294,7 @@ impl HummApp {
         mode: RecordingMode,
         recording_settings: &humm_core::settings::RecordingSettings,
         export_sink: Option<Arc<ExportSink>>,
-        upload: Option<Arc<dyn live_session::LiveUpload>>,
+        side_effects: Option<std::sync::mpsc::Sender<live_session::SideEffect>>,
         ctx: &egui::Context,
     ) -> (
         Option<crate::live_translation::TranslationEnqueue>,
@@ -3363,8 +3376,11 @@ impl HummApp {
                 {
                     log::warn!("live translation: store write failed for segment {row_id}: {err}");
                 }
-                if let Some(upload) = &upload {
-                    upload.translation(&raw, replace_upload);
+                if let Some(tx) = &side_effects {
+                    let _ = tx.send(live_session::SideEffect::Translation {
+                        text: raw.clone(),
+                        replace: replace_upload,
+                    });
                 }
                 let _ = panel_tx.send(panel);
                 repaint_ctx.request_repaint();
