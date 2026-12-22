@@ -380,6 +380,10 @@ pub struct RunnerDeps {
     /// PCM speaker diarizer used when a task sets `identify_speakers`.
     /// `None` means that flag cannot be honored.
     pub diarizer: Option<Arc<dyn crate::diarize::Diarizer>>,
+    /// Hugging Face base URL for the CLI tiny-model download, used when
+    /// [`Self::artifacts`] is `None`. `None` uses the public Hub. Tests
+    /// point this at a local server.
+    pub model_hf_base: Option<String>,
 }
 
 /// Shared registry of live subscriber senders.
@@ -1044,6 +1048,8 @@ struct Runner {
     lang_detector: Option<Arc<dyn LanguageDetector>>,
     /// PCM diarizer for tasks that set `identify_speakers`.
     diarizer: Option<Arc<dyn crate::diarize::Diarizer>>,
+    /// See [`RunnerDeps::model_hf_base`].
+    model_hf_base: Option<String>,
     /// Tasks accepted but not yet run (FIFO).
     pending: VecDeque<PendingTask>,
     /// Ids canceled but not yet dequeued (Buzz's canceled-set). *Consumed*: a
@@ -2024,7 +2030,13 @@ impl Runner {
         id: TranscriptionId,
         token: &CancelToken,
     ) -> Option<PathBuf> {
-        let downloader = crate::models::download::ModelDownloader::new(self.model_root.clone());
+        let downloader = match &self.model_hf_base {
+            Some(base) => crate::models::download::ModelDownloader::with_hf_base(
+                self.model_root.clone(),
+                base.clone(),
+            ),
+            None => crate::models::download::ModelDownloader::new(self.model_root.clone()),
+        };
         let mut on_progress = model_download_progress_fn(Arc::clone(&self.subscribers), id);
         match downloader.ensure_model(ModelSize::Tiny, false, &mut on_progress, token) {
             Ok(path) => Some(path),
@@ -2137,6 +2149,7 @@ pub fn spawn_task_runner(deps: RunnerDeps) -> QueueHandle {
         reducer: deps.reducer,
         lang_detector: deps.lang_detector,
         diarizer: deps.diarizer,
+        model_hf_base: deps.model_hf_base,
         pending: VecDeque::new(),
         canceled: HashSet::new(),
         finishing: false,
@@ -2941,6 +2954,7 @@ mod tests {
         // See `FakeProber::no_audio_for_first_n_calls`'s doc comment — the
         // isolation no-audio-degrade test's setup (M8).
         prober_no_audio_for_first_n_calls: usize,
+        hf_base: Option<String>,
     }
 
     fn build(cfg: Cfg) -> (QueueHandle, Harness) {
@@ -3010,6 +3024,7 @@ mod tests {
             reducer: cfg.reducer,
             lang_detector: cfg.lang_detector,
             diarizer: None,
+            model_hf_base: cfg.hf_base,
         };
 
         let handle = spawn_task_runner(deps);
@@ -6882,6 +6897,71 @@ mod tests {
             vec![tiny_path],
             "the detector must run against exactly the path the ensurer \
              resolved for the downloaded tiny model"
+        );
+    }
+
+    /// CLI path: `artifacts` is `None`, so the tiny model is fetched by
+    /// `download_tiny_lang_detect_model` rather than an `ArtifactEnsurer`.
+    #[test]
+    fn cli_downloads_tiny_when_no_model_is_cached_and_artifacts_are_unset() {
+        let ggml_bytes = b"fake tiny ggml bytes".to_vec();
+        let server = TestServer::start();
+        let base = server.base_url();
+        let ggml_path = format!(
+            "/ggerganov/whisper.cpp/resolve/main/{}",
+            crate::models::registry::ggml_file_name(ModelSize::Tiny)
+        );
+        server.set_route(ggml_path.clone(), Canned::ok(ggml_bytes));
+        server.set_route(
+            "/api/models/ggerganov/whisper.cpp/tree/main",
+            Canned::ok(br#"[{"path":"ggml-tiny.bin"}]"#.to_vec()),
+        );
+
+        let detector_calls = Arc::new(Mutex::new(Vec::new()));
+        let detector = Arc::new(ScriptedDetector {
+            scripts: Arc::new(Mutex::new(VecDeque::from([DetectScript::Ok(None)]))),
+            calls: Arc::clone(&detector_calls),
+        });
+        let cfg = postproc_cfg_with_m8(
+            NoiseReductionSettings::default(),
+            LangDetectSettings {
+                enabled: true,
+                download_tiny_if_missing: true,
+            },
+        );
+        let (q, h) = build(Cfg {
+            scripts: vec![EngineScript::Emit {
+                progress: vec![],
+                segments: vec![seg("hi")],
+            }],
+            lang_detector: Some(detector),
+            postproc: Some(Arc::new(FixedPostprocSource(cfg))),
+            hf_base: Some(base),
+            ..Cfg::default()
+        });
+
+        let rx = q.subscribe();
+        let a = TranscriptionId::new();
+        q.enqueue(a, path_task(h.input_file("clip.mp3")), Source::FileImport);
+        q.finish().expect("finish");
+        let _events = drain(&rx);
+
+        let tiny_path = h
+            .model_root
+            .join(crate::models::registry::ggml_file_name(ModelSize::Tiny));
+        assert!(
+            tiny_path.is_file(),
+            "the CLI tiny download must write ggml-tiny.bin"
+        );
+        assert_eq!(
+            *detector_calls.lock().expect("detector calls"),
+            vec![tiny_path],
+            "detection must run against the tiny model the CLI path downloaded"
+        );
+        assert!(
+            server.requests().iter().any(|r| r.path == ggml_path),
+            "expected a GET for ggml-tiny.bin: {:?}",
+            server.requests()
         );
     }
 

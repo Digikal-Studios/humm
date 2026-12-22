@@ -26,18 +26,17 @@ pub fn text_mode_text(segments: &[Segment], paragraph_split: Millis) -> String {
         .to_string()
 }
 
-/// Builds the Translation-mode display string: every segment's
-/// `translation.trim()`, joined flat with a single space — **no** paragraph
-/// split, unlike Text mode.
+/// Builds the Translation-mode display string: every segment's translation,
+/// prefixed with its speaker when one is set, joined flat with a single
+/// space — **no** paragraph split, unlike Text mode.
 ///
-/// Ported verbatim from Buzz's `reset_view` TRANSLATION branch
-/// (`transcription_viewer_widget.py:1118-1120`): a Buzz quirk (the same
-/// gap-based break TEXT mode gets is simply never applied here) that is
-/// kept for parity, not fixed.
+/// Ported from Buzz's translation view (`transcription_viewer_widget.py`
+/// 1346–1354): a speaker is written as `"{speaker}: {translation}"`. The
+/// gap-based paragraph break Text mode gets is still never applied here.
 pub fn translation_mode_text(segments: &[Segment]) -> String {
     segments
         .iter()
-        .map(|s| s.translation.trim())
+        .map(|s| export::with_speaker(&s.speaker, &s.translation))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -103,6 +102,18 @@ mod tests {
             seg(100_000, 101_000, "", " dos  "),
         ];
         assert_eq!(translation_mode_text(&segments), "uno dos");
+    }
+
+    #[test]
+    fn translation_mode_prefixes_the_speaker() {
+        let segments = vec![Segment {
+            start: Millis(0),
+            end: Millis(1000),
+            text: "hello".into(),
+            translation: "hola".into(),
+            speaker: "Alice".into(),
+        }];
+        assert_eq!(translation_mode_text(&segments), "Alice: hola");
     }
 
     #[test]

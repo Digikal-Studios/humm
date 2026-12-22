@@ -482,11 +482,10 @@ pub(crate) fn run_file_job_with_relocation(
 ///
 /// Every failure — a missing/permission-denied delete, a failed move (and its
 /// copy+delete fallback) — is logged via `log::warn!` and swallowed. This
-/// never fails the job: the transcription succeeded and every requested
-/// export is already on disk by the time this runs, so losing the source
-/// file afterward is a disposition failure, not a job failure (ADR-018
-/// spirit, the same non-fatal treatment [`crate::queue`] gives a store-write
-/// failure after a completed run).
+/// never fails the job: the transcription already succeeded, and this
+/// disposition runs before export, so a source-file failure here is not a
+/// job failure (ADR-018 spirit, the same non-fatal treatment [`crate::queue`]
+/// gives a store-write failure after a completed run).
 fn apply_source_disposition(
     disposition: SourceDisposition,
     input: &Path,

@@ -475,6 +475,7 @@ pub fn init(sole_instance: bool) -> Result<Services, InitError> {
                 as Arc<dyn LanguageDetector>,
         ),
         diarizer: None,
+        model_hf_base: None,
     };
     let queue = spawn_task_runner(deps);
     let events = queue.subscribe();
@@ -797,6 +798,7 @@ pub fn init_with(deps: TestDeps) -> Services {
         reducer: None,
         lang_detector: None,
         diarizer: None,
+        model_hf_base: None,
     };
     let queue = spawn_task_runner(runner_deps);
     let events = queue.subscribe();

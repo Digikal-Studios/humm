@@ -352,6 +352,7 @@ fn execute(args: &AddArgs, language: Option<Language>) -> ExitCode {
         reducer: Some(reducer as Arc<dyn NoiseReducer>),
         lang_detector: Some(lang_detector as Arc<dyn LanguageDetector>),
         diarizer,
+        model_hf_base: None,
     };
 
     let handle = spawn_task_runner(deps);

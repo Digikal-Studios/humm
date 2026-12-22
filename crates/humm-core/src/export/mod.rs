@@ -32,6 +32,13 @@ impl TextKey {
             TextKey::Translation => &segment.translation,
         }
     }
+
+    /// The selected field, prefixed with the segment speaker the way Buzz
+    /// `write_output` does for every export, including translation
+    /// (`file_transcriber.py` `segment_content`).
+    fn spoken(self, segment: &Segment) -> String {
+        with_speaker(&segment.speaker, self.select(segment))
+    }
 }
 
 /// Prefixes `text` with `speaker` the way Buzz does when rendering the text
@@ -91,7 +98,7 @@ pub fn write_txt(
         {
             w.write_all(b"\n\n")?;
         }
-        write!(w, "{} ", key.select(segment).trim())?;
+        write!(w, "{} ", key.spoken(segment))?;
         previous_end = Some(segment.end);
     }
     Ok(())
@@ -121,7 +128,7 @@ pub fn write_srt(segments: &[Segment], key: TextKey, w: &mut impl Write) -> std:
             to_timestamp(segment.start, ','),
             to_timestamp(segment.end, ',')
         )?;
-        writeln!(w, "{}", subtitle_cue_text(key.select(segment)))?;
+        writeln!(w, "{}", subtitle_cue_text(&key.spoken(segment)))?;
         writeln!(w)?;
     }
     Ok(())
@@ -142,7 +149,7 @@ pub fn write_vtt(segments: &[Segment], key: TextKey, w: &mut impl Write) -> std:
             to_timestamp(segment.start, '.'),
             to_timestamp(segment.end, '.')
         )?;
-        writeln!(w, "{}", subtitle_cue_text(key.select(segment)))?;
+        writeln!(w, "{}", subtitle_cue_text(&key.spoken(segment)))?;
         writeln!(w)?;
     }
     Ok(())
@@ -376,6 +383,33 @@ mod tests {
         assert_eq!(
             String::from_utf8(buf).unwrap(),
             "WEBVTT\n\n00:00:00.040 --> 00:00:00.299\nBien\n\n00:00:00.299 --> 00:00:00.329\nvenue dans\n\n"
+        );
+    }
+
+    #[test]
+    fn translation_export_prefixes_the_speaker() {
+        let segments = vec![Segment {
+            start: Millis(0),
+            end: Millis(1000),
+            text: "hello".into(),
+            translation: "hola".into(),
+            speaker: "Alice".into(),
+        }];
+        let mut txt = Vec::new();
+        write_txt(
+            &segments,
+            TextKey::Translation,
+            DEFAULT_PARAGRAPH_SPLIT,
+            &mut txt,
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8(txt).unwrap(), "Alice: hola ");
+
+        let mut srt = Vec::new();
+        write_srt(&segments, TextKey::Translation, &mut srt).unwrap();
+        assert_eq!(
+            String::from_utf8(srt).unwrap(),
+            "1\n00:00:00,000 --> 00:00:01,000\nAlice: hola\n\n"
         );
     }
 

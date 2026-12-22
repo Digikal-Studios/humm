@@ -975,9 +975,9 @@ impl ViewerVm {
             .map(|row| Segment {
                 start: row.start,
                 end: row.end,
-                text: humm_core::export::with_speaker(&row.speaker, &row.text),
+                text: row.text.clone(),
                 translation: row.translation.clone(),
-                speaker: String::new(),
+                speaker: row.speaker.clone(),
             })
             .collect()
     }
@@ -2241,6 +2241,42 @@ mod tests {
 
         vm.set_mode(ViewMode::Timestamps);
         assert_eq!(vm.text_body, "");
+    }
+
+    #[test]
+    fn translation_mode_and_export_keep_an_imported_speaker() {
+        let store = Arc::new(SqliteStore::open_in_memory().expect("store"));
+        let id = seed(
+            &store,
+            "/tmp/a.wav",
+            &[Segment {
+                start: Millis(0),
+                end: Millis(1000),
+                text: "hello".into(),
+                translation: "hola".into(),
+                speaker: "Alice".into(),
+            }],
+        );
+        let deps = deps(Arc::clone(&store));
+        let mut vm = ViewerVm::open(id, &deps, &Settings::default()).expect("open");
+
+        vm.set_mode(ViewMode::Text);
+        assert_eq!(vm.text_body, "Alice: hello");
+
+        vm.set_mode(ViewMode::Translation);
+        assert_eq!(vm.text_body, "Alice: hola");
+
+        let exported = vm.segments();
+        assert_eq!(exported[0].speaker, "Alice");
+        let mut buf = Vec::new();
+        humm_core::export::write_txt(
+            &exported,
+            humm_core::export::TextKey::Translation,
+            humm_core::export::DEFAULT_PARAGRAPH_SPLIT,
+            &mut buf,
+        )
+        .expect("write translation");
+        assert_eq!(String::from_utf8(buf).unwrap(), "Alice: hola ");
     }
 
     #[test]

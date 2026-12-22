@@ -1653,14 +1653,15 @@ impl TaskStore for SqliteStore {
         for segment in segments {
             tx.execute(
                 "INSERT INTO transcription_segment \
-                 (start_time, end_time, text, translation, transcription_id) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                 (start_time, end_time, text, translation, transcription_id, speaker) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     segment.start.0,
                     segment.end.0,
                     segment.text,
                     segment.translation,
                     id.to_string(),
+                    segment.speaker,
                 ],
             )
             .map_err(query_error)?;
@@ -1711,9 +1712,15 @@ impl TaskStore for SqliteStore {
             // segment itself carries.
             tx.execute(
                 "INSERT INTO transcription_segment \
-                 (start_time, end_time, text, translation, transcription_id) \
-                 VALUES (?1, ?2, ?3, '', ?4)",
-                params![segment.start.0, segment.end.0, segment.text, id.to_string()],
+                 (start_time, end_time, text, translation, transcription_id, speaker) \
+                 VALUES (?1, ?2, ?3, '', ?4, ?5)",
+                params![
+                    segment.start.0,
+                    segment.end.0,
+                    segment.text,
+                    id.to_string(),
+                    segment.speaker
+                ],
             )
             .map_err(query_error)?;
         }
@@ -2090,7 +2097,7 @@ mod tests {
                 end: Millis(1000),
                 text: "uno".to_string(),
                 translation: "one".to_string(),
-                speaker: String::new(),
+                speaker: "Alice".to_string(),
             },
             Segment {
                 start: Millis(1000),

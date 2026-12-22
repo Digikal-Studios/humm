@@ -2993,6 +2993,28 @@ impl HummApp {
         self.retire_live_translation_and_side_effects(closing_translator);
     }
 
+    /// Cancels a live recording and waits for its thread so the last
+    /// utterances are stored and queued before export and translation shut
+    /// down. A no-op when no session is running.
+    fn stop_live_session_for_exit(&mut self) {
+        let Some(vm_arc) = self.recording.clone() else {
+            return;
+        };
+        let mut session = {
+            let mut vm = vm_arc
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            vm.session.take()
+        };
+        let Some(session) = session.as_mut() else {
+            return;
+        };
+        session.cancel.cancel();
+        if let Some(thread) = session.thread.take() {
+            let _ = thread.join();
+        }
+    }
+
     /// Stops the previous translator, then the side-effect worker, without
     /// blocking the UI thread. The worker stays up until the translator's
     /// in-flight callback has queued any late upload.
@@ -4543,6 +4565,7 @@ impl eframe::App for HummApp {
             service.stop();
         }
         self.folder_watch_snapshot = None;
+        self.stop_live_session_for_exit();
         let translator = self.recording.as_ref().and_then(|vm_arc| {
             vm_arc
                 .lock()
@@ -4551,19 +4574,8 @@ impl eframe::App for HummApp {
                 .take()
         });
         self.retire_live_translation_and_side_effects(translator);
-        let deadline = std::time::Instant::now() + SHUTDOWN_DRAIN_TIMEOUT;
         for handle in self.live_side_effect_drain.drain(..) {
-            while !handle.is_finished() && std::time::Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            if handle.is_finished() {
-                let _ = handle.join();
-            } else {
-                log::error!(
-                    "live translation or upload drain did not finish within {} s at shutdown — exiting anyway",
-                    SHUTDOWN_DRAIN_TIMEOUT.as_secs()
-                );
-            }
+            let _ = handle.join();
         }
         if let Some(queue) = self.queue.take() {
             match Arc::try_unwrap(queue) {
@@ -5076,6 +5088,83 @@ mod crash_recovery_tests {
         assert!(
             vm.session.is_none(),
             "the (now-consumed) session handle must be cleared either way"
+        );
+    }
+
+    struct SlowUpload {
+        delay: Duration,
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl LiveUpload for SlowUpload {
+        fn clear(&self) {}
+        fn transcript(&self, text: &str, _replace: bool) {
+            std::thread::sleep(self.delay);
+            self.seen
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(text.to_string());
+        }
+        fn translation(&self, text: &str, replace: bool) {
+            self.transcript(text, replace);
+        }
+    }
+
+    #[test]
+    fn quit_while_recording_stops_the_session_and_finishes_the_last_upload() {
+        let mut app = test_app();
+        app.open_recording_window_for_test();
+        let vm_arc = app
+            .recording_vm_for_test()
+            .expect("the window is open, so a VM exists");
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let worker = live_session::SideEffectWorker::spawn(
+            None,
+            Some(Arc::new(SlowUpload {
+                delay: Duration::from_secs(6),
+                seen: Arc::clone(&seen),
+            })),
+        );
+        let side_tx = worker.sender().expect("worker sender");
+        app.live_side_effects = Some(worker);
+
+        let cancel = CancelToken::new();
+        let session_cancel = cancel.clone();
+        let (msg_tx, rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            while !session_cancel.is_canceled() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            side_tx
+                .send(live_session::SideEffect::Transcript {
+                    filtered: "last words".into(),
+                    display: "last words".into(),
+                    replace: false,
+                    merged: false,
+                })
+                .expect("session queues the last upload after cancel");
+            let _ = msg_tx.send(SessionMessage::Stopped { measurement: None });
+        });
+
+        {
+            let mut vm = vm_arc
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            vm.status = RecordingStatus::Recording;
+            vm.session = Some(ActiveSession {
+                cancel,
+                rx,
+                thread: Some(thread),
+            });
+        }
+
+        eframe::App::on_exit(&mut app);
+
+        assert_eq!(
+            *seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+            vec!["last words".to_string()],
+            "quit must stop the live session and wait for the last upload"
         );
     }
 }

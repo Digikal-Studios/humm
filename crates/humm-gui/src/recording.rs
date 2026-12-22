@@ -45,9 +45,7 @@ use humm_core::secrets::{SecretKey, SecretStore};
 use humm_core::settings::{PresentationSettings, RecordingSettings, Settings};
 
 use crate::import::FileDialogs;
-use crate::live_session::{
-    ActiveSession, LiveEngineFactory, LiveStore, PrepUpdate, SESSION_RING_CAPACITY, UploadFactory,
-};
+use crate::live_session::{ActiveSession, LiveEngineFactory, LiveStore, PrepUpdate, UploadFactory};
 use crate::live_translation::LiveTranslator;
 use crate::views::options_sheet::{DEFAULT_LLM_MODEL, DEFAULT_LLM_PROMPT, SheetModal};
 use crate::views::presentation::PresentationVm;
@@ -536,11 +534,10 @@ fn run_meter_only_drain(
             continue;
         }
         if keep_opening_audio.load(Ordering::Relaxed) {
-            let mut held = opening_audio
+            opening_audio
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let room = SESSION_RING_CAPACITY.saturating_sub(held.len());
-            held.extend(scratch.iter().copied().take(room));
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .extend(scratch.iter().copied());
         }
         if let Some(rms) = drain.push(&scratch) {
             meter.set_average_rms(rms);
@@ -1538,6 +1535,53 @@ mod tests {
         let held = vm.release_meter_for_session();
         assert_eq!(held, vec![0.25, -0.5]);
         assert!(vm.meter_only_handle.is_none());
+    }
+
+    #[test]
+    fn opening_audio_keeps_samples_past_the_session_ring() {
+        let extra = 32;
+        let total = crate::live_session::SESSION_RING_CAPACITY + extra;
+        let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(total);
+        for i in 0..total {
+            producer
+                .push(i as f32)
+                .expect("ring holds the opening burst");
+        }
+        let meter = Arc::new(MeterSnapshot::new());
+        let cancel = CancelToken::new();
+        let keep = Arc::new(AtomicBool::new(true));
+        let opening = Arc::new(Mutex::new(Vec::new()));
+        let thread = spawn_meter_only_drain(
+            consumer,
+            Arc::clone(&meter),
+            cancel.clone(),
+            Arc::clone(&keep),
+            Arc::clone(&opening),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let held = opening
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len();
+            if held >= total {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "drain held {held} of {total} opening samples"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cancel.cancel();
+        thread.join().expect("drain thread");
+        let held = opening
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        assert_eq!(held.len(), total);
+        assert_eq!(held[0], 0.0);
+        assert_eq!(held[total - 1], (total - 1) as f32);
     }
 
     #[test]

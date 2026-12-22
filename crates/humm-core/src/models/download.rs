@@ -2046,7 +2046,12 @@ mod tests {
         let nested = dir.path().join("extracted").join("OnlyDir");
         std::fs::create_dir_all(&nested).expect("mkdir");
         std::fs::write(nested.join("model.mlmodel"), b"model").expect("model");
-        std::os::unix::fs::symlink("../ggml-tiny.bin", nested.join(registry::SENTINEL_SUFFIX))
+        // Not the completeness marker: `write_sentinel_nofollow` already
+        // refuses a marker symlink, so that case would still pass if the
+        // post-rename tree check were removed. This link is an ordinary
+        // file whose target stays inside the extract tree and only leaves
+        // the encoder directory after the rename.
+        std::os::unix::fs::symlink("../ggml-tiny.bin", nested.join("weights-link"))
             .expect("symlink");
 
         let target_dir = dir.path().join("ggml-tiny-encoder.mlmodelc");
