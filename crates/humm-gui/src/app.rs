@@ -4550,14 +4550,20 @@ impl eframe::App for HummApp {
                 .live_translator
                 .take()
         });
-        if let Some(translator) = translator {
-            translator.stop_and_join();
-        }
-        if let Some(worker) = self.live_side_effects.take() {
-            worker.finish();
-        }
+        self.retire_live_translation_and_side_effects(translator);
+        let deadline = std::time::Instant::now() + SHUTDOWN_DRAIN_TIMEOUT;
         for handle in self.live_side_effect_drain.drain(..) {
-            let _ = handle.join();
+            while !handle.is_finished() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            } else {
+                log::error!(
+                    "live translation or upload drain did not finish within {} s at shutdown — exiting anyway",
+                    SHUTDOWN_DRAIN_TIMEOUT.as_secs()
+                );
+            }
         }
         if let Some(queue) = self.queue.take() {
             match Arc::try_unwrap(queue) {

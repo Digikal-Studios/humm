@@ -1084,7 +1084,11 @@ pub fn run_live_session(
         .side_effects
         .or_else(|| owned_worker.as_ref().and_then(SideEffectWorker::sender));
 
-    let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(SESSION_RING_CAPACITY);
+    // Leave the usual session backlog free after the opening prefix. A full
+    // prefix in a ring of the same size would drop live samples until
+    // `run_session` starts draining.
+    let ring_capacity = SESSION_RING_CAPACITY.saturating_add(request.prefix_samples.len());
+    let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(ring_capacity);
     for sample in request.prefix_samples {
         if producer.push(sample).is_err() {
             break;

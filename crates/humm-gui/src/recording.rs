@@ -523,12 +523,15 @@ fn run_meter_only_drain(
 ) {
     let mut drain = MeterOnlyDrain::new(SAMPLE_RATE as usize);
     let mut scratch = Vec::new();
-    while !cancel.is_canceled() {
+    loop {
         scratch.clear();
         while let Ok(sample) = consumer.pop() {
             scratch.push(sample);
         }
         if scratch.is_empty() {
+            if cancel.is_canceled() {
+                break;
+            }
             sleeper.sleep(DRAIN_POLL_INTERVAL);
             continue;
         }
@@ -541,6 +544,11 @@ fn run_meter_only_drain(
         }
         if let Some(rms) = drain.push(&scratch) {
             meter.set_average_rms(rms);
+        }
+        if cancel.is_canceled() {
+            // Capture is already stopped, so one last pass collects the
+            // samples that landed while this loop was shutting down.
+            continue;
         }
     }
 }
@@ -993,8 +1001,8 @@ impl RecordingVm {
     /// Stops the meter capture and returns the samples held since Record.
     /// Called when the live session is about to open the same device.
     pub(crate) fn release_meter_for_session(&mut self) -> Vec<f32> {
-        self.keep_opening_audio.store(false, Ordering::Relaxed);
         self.stop_meter_only_capture();
+        self.keep_opening_audio.store(false, Ordering::Relaxed);
         std::mem::take(
             &mut *self
                 .opening_audio
@@ -1005,13 +1013,14 @@ impl RecordingVm {
 
     /// Stops and joins any running meter-only capture (idempotent — a no-op
     /// when none is running). Always run before starting a new one, and on
-    /// window close/Record click.
+    /// window close/Record click. Capture stops first so its final samples
+    /// land in the ring before the drain thread exits.
     fn stop_meter_only_capture(&mut self) {
-        if let Some(cancel) = self.meter_only_cancel.take() {
-            cancel.cancel();
-        }
         if let Some(handle) = self.meter_only_handle.take() {
             handle.stop();
+        }
+        if let Some(cancel) = self.meter_only_cancel.take() {
+            cancel.cancel();
         }
         if let Some(thread) = self.meter_only_thread.take() {
             let _ = thread.join();
