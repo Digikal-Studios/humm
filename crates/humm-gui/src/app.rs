@@ -221,6 +221,9 @@ pub struct HummApp {
     /// Export and upload worker for the current or just-stopped live session.
     /// Kept after Stop so a translation that finishes later can still POST.
     live_side_effects: Option<live_session::SideEffectWorker>,
+    /// Join handle for a side-effect worker that was shut down without
+    /// blocking the UI thread.
+    live_side_effect_drain: Option<std::thread::JoinHandle<()>>,
     /// Whether the live-recording session's engine load may use GPU
     /// (Metal/CoreML) acceleration — resolved once at startup from
     /// `HUMM_FORCE_CPU` (`Self::new`, mirroring `services::init`'s own
@@ -703,6 +706,7 @@ impl HummApp {
             recording: None,
             recording_deps,
             live_side_effects: None,
+            live_side_effect_drain: None,
             use_gpu,
             app_event_tx,
             app_event_rx,
@@ -2968,9 +2972,6 @@ impl HummApp {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             vm.close(&mut settings.recording);
-            if let Some(worker) = self.live_side_effects.take() {
-                worker.finish();
-            }
             // Review fix: the whole window (and its embedded presentation
             // bar) is disappearing, so any presentation edit still sitting
             // in the ~100 ms debounce window must be flushed here too, or
@@ -2985,6 +2986,7 @@ impl HummApp {
                 log::warn!("could not persist recording sticky prefs: {err}");
             }
         }
+        self.drain_live_side_effects();
     }
 
     /// Harvests `RecordingVm::pending_intent` — the click seam Task 10 left
@@ -3009,6 +3011,19 @@ impl HummApp {
         };
         match intent {
             Some(crate::recording::RecordingIntent::StartRequested) => {
+                if self
+                    .live_side_effect_drain
+                    .as_ref()
+                    .is_some_and(|handle| !handle.is_finished())
+                {
+                    // Leave the intent latched until the previous uploads drain.
+                    vm_arc
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .pending_intent = Some(crate::recording::RecordingIntent::StartRequested);
+                    ctx.request_repaint();
+                    return;
+                }
                 self.start_live_session(&vm_arc, ctx);
             }
             Some(crate::recording::RecordingIntent::StopRequested) => {
@@ -3045,7 +3060,32 @@ impl HummApp {
     /// fields instead (`views::recording_advanced`'s own module doc) — those
     /// genuinely do come from `recording_settings` below, since `settings.recording`
     /// already holds their current value the instant they change.
+    /// Shuts the live side-effect worker down without joining it on the UI
+    /// thread. A later Record waits until that drain finishes.
+    fn drain_live_side_effects(&mut self) {
+        if let Some(worker) = self.live_side_effects.take()
+            && let Some(handle) = worker.shutdown()
+        {
+            self.live_side_effect_drain = Some(handle);
+        }
+    }
+
     fn start_live_session(&mut self, vm_arc: &Arc<Mutex<RecordingVm>>, ctx: &egui::Context) {
+        if self
+            .live_side_effect_drain
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+        {
+            vm_arc
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .pending_intent = Some(crate::recording::RecordingIntent::StartRequested);
+            ctx.request_repaint();
+            return;
+        }
+        if let Some(handle) = self.live_side_effect_drain.take() {
+            let _ = handle.join();
+        }
         let (device_id, options, meter) = {
             let vm = vm_arc
                 .lock()
@@ -3108,9 +3148,7 @@ impl HummApp {
         if let Some(old) = old_translator {
             old.stop();
         }
-        if let Some(worker) = self.live_side_effects.take() {
-            worker.finish();
-        }
+        self.drain_live_side_effects();
 
         let recording_settings = {
             let settings = self
@@ -4472,6 +4510,12 @@ impl eframe::App for HummApp {
             service.stop();
         }
         self.folder_watch_snapshot = None;
+        if let Some(worker) = self.live_side_effects.take() {
+            worker.finish();
+        }
+        if let Some(handle) = self.live_side_effect_drain.take() {
+            let _ = handle.join();
+        }
         if let Some(queue) = self.queue.take() {
             match Arc::try_unwrap(queue) {
                 Ok(queue) => shutdown_queue(queue),

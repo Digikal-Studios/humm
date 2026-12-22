@@ -414,13 +414,19 @@ impl SideEffectWorker {
         self.tx.clone()
     }
 
-    pub(crate) fn finish(mut self) {
+    pub(crate) fn finish(self) {
+        if let Some(handle) = self.shutdown() {
+            let _ = handle.join();
+        }
+    }
+
+    /// Asks the worker to stop after the jobs already queued, and returns
+    /// its thread so the caller can join it off the UI thread.
+    pub(crate) fn shutdown(mut self) -> Option<JoinHandle<()>> {
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(SideEffect::Shutdown);
         }
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
+        self.handle.take()
     }
 }
 
