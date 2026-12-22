@@ -602,6 +602,9 @@ pub struct LiveSessionRequest {
     /// through to [`SessionApplier::with_translation_enqueue`] so the session
     /// thread enqueues each accepted utterance for translation.
     pub translation_enqueue: Option<TranslationEnqueue>,
+    /// Samples captured after Record while the previous upload drain was
+    /// still finishing. Pushed into the session ring before capture starts.
+    pub prefix_samples: Vec<f32>,
     /// The API backend's resolved config (F-061b, design spec §10), or
     /// `None` for the local whisper.cpp backend. `app.rs::start_live_session`
     /// resolves this (keyring key + `settings.openai`) **before** ever
@@ -1081,7 +1084,12 @@ pub fn run_live_session(
         .side_effects
         .or_else(|| owned_worker.as_ref().and_then(SideEffectWorker::sender));
 
-    let (producer, consumer) = rtrb::RingBuffer::<f32>::new(SESSION_RING_CAPACITY);
+    let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(SESSION_RING_CAPACITY);
+    for sample in request.prefix_samples {
+        if producer.push(sample).is_err() {
+            break;
+        }
+    }
     // `AudioCapture::start` needs `&mut self`, so this thread locks the
     // shared capture adapter for the session's lifetime (Task 10's
     // meter-only drain uses the same adapter while stopped; the two are
@@ -1932,6 +1940,7 @@ mod tests {
             side_effect_worker: None,
             meter: Arc::new(MeterSnapshot::new()),
             translation_enqueue: None,
+            prefix_samples: Vec::new(),
             api_config: None,
         }
     }

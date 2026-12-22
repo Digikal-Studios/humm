@@ -2962,10 +2962,11 @@ impl HummApp {
         if !should_close {
             return;
         }
-        if let Some(vm_arc) = self.recording.take() {
+        let closing_translator = if let Some(vm_arc) = self.recording.take() {
             let mut vm = vm_arc
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let translator = vm.live_translator.take();
             let mut settings = self
                 .services
                 .settings
@@ -2985,8 +2986,33 @@ impl HummApp {
             if let Err(err) = settings.save(&self.services.settings_path) {
                 log::warn!("could not persist recording sticky prefs: {err}");
             }
+            translator
+        } else {
+            None
+        };
+        self.retire_live_translation_and_side_effects(closing_translator);
+    }
+
+    /// Stops the previous translator, then the side-effect worker, without
+    /// blocking the UI thread. The worker stays up until the translator's
+    /// in-flight callback has queued any late upload.
+    fn retire_live_translation_and_side_effects(
+        &mut self,
+        translator: Option<crate::live_translation::LiveTranslator>,
+    ) {
+        let worker = self.live_side_effects.take();
+        if translator.is_none() && worker.is_none() {
+            return;
         }
-        self.drain_live_side_effects();
+        let handle = std::thread::spawn(move || {
+            if let Some(translator) = translator {
+                translator.stop_and_join();
+            }
+            if let Some(worker) = worker {
+                worker.finish();
+            }
+        });
+        self.live_side_effect_drain.push(handle);
     }
 
     /// Harvests `RecordingVm::pending_intent` — the click seam Task 10 left
@@ -3038,6 +3064,10 @@ impl HummApp {
                     // waiting for a Stopped that will never arrive.
                     let deps = Arc::clone(&self.recording_deps);
                     self.flush_finish_stopping(&mut vm, &deps);
+                    if vm.pending_close {
+                        vm.pending_close = false;
+                        vm.close_requested = true;
+                    }
                 }
             }
             None => {}
@@ -3060,16 +3090,6 @@ impl HummApp {
     /// fields instead (`views::recording_advanced`'s own module doc) — those
     /// genuinely do come from `recording_settings` below, since `settings.recording`
     /// already holds their current value the instant they change.
-    /// Shuts the live side-effect worker down without joining it on the UI
-    /// thread. A later Record waits until that drain finishes.
-    fn drain_live_side_effects(&mut self) {
-        if let Some(worker) = self.live_side_effects.take()
-            && let Some(handle) = worker.shutdown()
-        {
-            self.live_side_effect_drain.push(handle);
-        }
-    }
-
     fn start_live_session(&mut self, vm_arc: &Arc<Mutex<RecordingVm>>, ctx: &egui::Context) {
         if self
             .live_side_effect_drain
@@ -3138,22 +3158,17 @@ impl HummApp {
 
         // A new Record click tears down the previous session's translator
         // (fresh worker + applier per session, spec §7.4 lifecycle) -- only
-        // reached once the precheck above has passed.
+        // reached once the precheck above has passed. The translator is
+        // joined before the side-effect worker shuts down, so a translation
+        // that finishes during this teardown can still queue its upload.
         let old_translator = {
             let mut vm = vm_arc
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             vm.live_translator.take()
         };
-        if let Some(old) = old_translator {
-            old.stop();
-        }
-        self.drain_live_side_effects();
-        if self
-            .live_side_effect_drain
-            .iter()
-            .any(|handle| !handle.is_finished())
-        {
+        if old_translator.is_some() || self.live_side_effects.is_some() {
+            self.retire_live_translation_and_side_effects(old_translator);
             vm_arc
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -3161,6 +3176,11 @@ impl HummApp {
             ctx.request_repaint();
             return;
         }
+
+        let prefix_samples = vm_arc
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .release_meter_for_session();
 
         let recording_settings = {
             let settings = self
@@ -3309,6 +3329,7 @@ impl HummApp {
             side_effect_worker: None,
             meter,
             translation_enqueue,
+            prefix_samples,
             api_config,
         };
 
@@ -4522,6 +4543,16 @@ impl eframe::App for HummApp {
             service.stop();
         }
         self.folder_watch_snapshot = None;
+        let translator = self.recording.as_ref().and_then(|vm_arc| {
+            vm_arc
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .live_translator
+                .take()
+        });
+        if let Some(translator) = translator {
+            translator.stop_and_join();
+        }
         if let Some(worker) = self.live_side_effects.take() {
             worker.finish();
         }

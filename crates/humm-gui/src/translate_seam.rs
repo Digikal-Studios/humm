@@ -61,6 +61,14 @@ pub trait TranslateControl: Send {
     /// further [`Self::enqueue`]/[`Self::update_options`] call is possible
     /// after stop.
     fn stop(self: Box<Self>);
+
+    /// Stops the worker and waits until its in-flight result callback has
+    /// returned. The live side-effect worker must stay up until this
+    /// returns, or a translation that finishes during teardown can miss
+    /// its upload.
+    fn stop_and_join(self: Box<Self>) {
+        self.stop();
+    }
 }
 
 /// The production [`TranslateSpawner`]: every worker is a real
@@ -97,6 +105,11 @@ impl TranslateControl for RealTranslateControl {
         // reports everything queued before the `Stop` it just sent.
         let RealTranslateControl { handle } = *self;
         handle.stop_detached();
+    }
+
+    fn stop_and_join(self: Box<Self>) {
+        let RealTranslateControl { handle } = *self;
+        let _ = handle.stop(None);
     }
 }
 
