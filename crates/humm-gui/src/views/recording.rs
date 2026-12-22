@@ -310,6 +310,9 @@ pub fn recording_ui(
             let enabled = vm.status != RecordingStatus::Stopping;
             if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
                 vm.on_record_clicked(deps);
+                // The recording window is a deferred viewport: a click
+                // repaints only this child. The root harvests the intent.
+                super::wake_root_for_harvest(ui.ctx());
             }
             audio_meter(ui, &vm.meter, &mut vm.meter_current_amplitude);
         });

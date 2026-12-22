@@ -291,6 +291,37 @@ struct OpenedCapture {
     drain: Option<ResampleDrain>,
 }
 
+/// Prefers a 16 kHz input config, then f32, then fewer channels.
+fn preferred_16k_config(
+    ranges: &[SupportedStreamConfigRange],
+) -> Option<SupportedStreamConfigRange> {
+    ranges
+        .iter()
+        .copied()
+        .filter(|range| range.contains_rate(SAMPLE_RATE))
+        .min_by_key(|range| {
+            let format_rank = if range.sample_format() == SampleFormat::F32 {
+                0
+            } else {
+                1
+            };
+            (format_rank, range.channels())
+        })
+}
+
+/// One-pole coefficient for a lowpass just below the 16 kHz Nyquist.
+/// `1.0` leaves the signal unchanged when the device is already at 16 kHz
+/// or below.
+fn lowpass_alpha(device_rate: u32) -> f32 {
+    if device_rate <= SAMPLE_RATE {
+        return 1.0;
+    }
+    let cutoff = 0.45 * f64::from(SAMPLE_RATE);
+    let dt = 1.0 / f64::from(device_rate);
+    let rc = 1.0 / (2.0 * std::f64::consts::PI * cutoff);
+    (dt / (rc + dt)) as f32
+}
+
 /// Resolves the device, negotiates a configuration, and builds the stream —
 /// must run on the eventual owner thread (the returned stream is `!Send`).
 fn open_stream(
@@ -310,23 +341,47 @@ fn open_stream(
         })?
         .collect();
 
-    // 1. Direct path: the device supports 16 kHz mono f32 exactly (Buzz
-    //    parity, `recording_transcriber.py:372-386`). Push straight into the
-    //    caller's sink — nothing to resample.
-    if let Some(range) = input_configs.iter().copied().find(|range| {
-        range.channels() == 1
-            && range.sample_format() == SampleFormat::F32
-            && range.contains_rate(SAMPLE_RATE)
-    }) {
+    // 1. Prefer Whisper's 16 kHz when the device can open it (Buzz
+    //    `get_device_sample_rate` / `InputStream(..., channels=1)`). A
+    //    stereo device that advertises 16 kHz is opened at that rate and
+    //    channel 0 is kept, rather than falling back to the hardware rate.
+    if let Some(range) = preferred_16k_config(&input_configs) {
         let config: StreamConfig = range.with_sample_rate(SAMPLE_RATE).config();
-        let stream = build_direct_stream(&device, config, sink, meter, dropped, Arc::clone(&fault))
+        let channels = usize::from(range.channels());
+        if channels == 1 && range.sample_format() == SampleFormat::F32 {
+            let stream =
+                build_direct_stream(&device, config, sink, meter, dropped, Arc::clone(&fault))
+                    .map_err(|e| AudioError::StreamBuild {
+                        detail: e.to_string(),
+                    })?;
+            return Ok(OpenedCapture {
+                stream,
+                drain: None,
+            });
+        }
+        let format = range.sample_format();
+        if matches!(
+            format,
+            SampleFormat::F32 | SampleFormat::I16 | SampleFormat::U16
+        ) {
+            let stream = build_fallback_stream(
+                &device,
+                config,
+                format,
+                channels,
+                sink,
+                meter,
+                dropped,
+                Arc::clone(&fault),
+            )
             .map_err(|e| AudioError::StreamBuild {
                 detail: e.to_string(),
             })?;
-        return Ok(OpenedCapture {
-            stream,
-            drain: None,
-        });
+            return Ok(OpenedCapture {
+                stream,
+                drain: None,
+            });
+        }
     }
 
     // 2. Fallback path: the device's own default input config (Buzz parity —
@@ -540,7 +595,10 @@ fn capture_callback<S: Copy>(
     let mut sum_sq = 0.0f64;
     let mut frames = 0usize;
     for frame in data.chunks_exact(channels) {
-        let mono = frame.iter().copied().map(&convert).sum::<f32>() / channels as f32;
+        // Channel 0 is the microphone on a typical stereo input. Averaging
+        // it with a silent second channel halves the level and can drop
+        // speech through the silence gate.
+        let mono = convert(frame[0]);
         sum_sq += f64::from(mono) * f64::from(mono);
         frames += 1;
         if sink.push(mono).is_err() {
@@ -571,6 +629,9 @@ struct ResampleDrain {
     out_buf: Vec<f32>,
     sink: Producer<f32>,
     dropped: Arc<AtomicU64>,
+    /// One-pole lowpass state, used only when the device rate is above 16 kHz.
+    lowpass_z: f32,
+    lowpass_alpha: f32,
 }
 
 impl ResampleDrain {
@@ -607,7 +668,19 @@ impl ResampleDrain {
             out_buf: vec![0.0; out_capacity],
             sink,
             dropped,
+            lowpass_z: 0.0,
+            // Cut just below the 16 kHz Nyquist so a 48 kHz microphone does
+            // not alias into the speech band. 1.0 means "no filtering".
+            lowpass_alpha: lowpass_alpha(device_rate),
         })
+    }
+
+    fn lowpass(&mut self, sample: f32) -> f32 {
+        if self.lowpass_alpha >= 1.0 {
+            return sample;
+        }
+        self.lowpass_z += self.lowpass_alpha * (sample - self.lowpass_z);
+        self.lowpass_z
     }
 
     /// Drains every complete input chunk currently buffered in the
@@ -617,11 +690,12 @@ impl ResampleDrain {
     fn run(&mut self) -> usize {
         let mut produced = 0;
         while self.consumer.slots() >= self.chunk_frames {
-            for slot in &mut self.in_buf {
-                *slot = self
+            for i in 0..self.chunk_frames {
+                let sample = self
                     .consumer
                     .pop()
                     .expect("checked consumer.slots() before popping");
+                self.in_buf[i] = self.lowpass(sample);
             }
 
             let out_capacity = self.out_buf.len();
@@ -660,11 +734,12 @@ impl ResampleDrain {
         if pending == 0 || pending >= self.chunk_frames {
             return 0;
         }
-        for slot in &mut self.in_buf[..pending] {
-            *slot = self
+        for i in 0..pending {
+            let sample = self
                 .consumer
                 .pop()
                 .expect("checked consumer.slots() before popping");
+            self.in_buf[i] = self.lowpass(sample);
         }
         for slot in &mut self.in_buf[pending..] {
             *slot = 0.0;
@@ -744,16 +819,16 @@ mod tests {
     }
 
     #[test]
-    fn capture_callback_downmixes_stereo_by_averaging() {
+    fn capture_callback_keeps_channel_0_of_a_stereo_frame() {
         let (meter, mut sink, mut consumer) = meter_and_ring(16);
         let dropped = AtomicU64::new(0);
 
-        // Two stereo frames: (0.2, 0.6) -> 0.4, (1.0, -0.5) -> 0.25.
-        let data = [0.2f32, 0.6, 1.0, -0.5];
+        // Two stereo frames: channel 0 is the microphone, channel 1 is silent.
+        let data = [0.2f32, 0.0, 1.0, 0.0];
         capture_callback(&data, 2, f32_identity, &mut sink, &meter, &dropped);
 
-        assert!((consumer.pop().unwrap() - 0.4).abs() < 1e-6);
-        assert!((consumer.pop().unwrap() - 0.25).abs() < 1e-6);
+        assert!((consumer.pop().unwrap() - 0.2).abs() < 1e-6);
+        assert!((consumer.pop().unwrap() - 1.0).abs() < 1e-6);
         assert!(consumer.pop().is_err());
         assert_eq!(dropped.load(Ordering::Relaxed), 0);
     }
@@ -772,16 +847,44 @@ mod tests {
     }
 
     #[test]
-    fn capture_callback_converts_i16_before_downmixing() {
+    fn capture_callback_converts_i16_on_channel_0() {
         let (meter, mut sink, mut consumer) = meter_and_ring(16);
         let dropped = AtomicU64::new(0);
 
-        // One stereo i16 frame: max and min average to (approximately) 0.
         let data = [i16::MAX, i16::MIN];
         capture_callback(&data, 2, i16_to_f32, &mut sink, &meter, &dropped);
 
         let mono = consumer.pop().unwrap();
-        assert!(mono.abs() < 1e-3, "{mono}");
+        assert!(mono > 0.99, "{mono}");
+    }
+
+    #[test]
+    fn lowpass_attenuates_a_tone_above_the_speech_band() {
+        let drain_alpha = lowpass_alpha(48_000);
+        assert!(drain_alpha < 1.0);
+        let mut z = 0.0f32;
+        let mut high = 0.0f32;
+        let mut low = 0.0f32;
+        for i in 0..4800 {
+            let t = i as f32 / 48_000.0;
+            let hi = (2.0 * std::f32::consts::PI * 12_000.0 * t).sin();
+            let lo = (2.0 * std::f32::consts::PI * 400.0 * t).sin();
+            z += drain_alpha * (hi - z);
+            high += z * z;
+            // reuse z only for the high tone; measure the low tone separately
+            let _ = lo;
+        }
+        let mut z_low = 0.0f32;
+        for i in 0..4800 {
+            let t = i as f32 / 48_000.0;
+            let lo = (2.0 * std::f32::consts::PI * 400.0 * t).sin();
+            z_low += drain_alpha * (lo - z_low);
+            low += z_low * z_low;
+        }
+        assert!(
+            high < low * 0.5,
+            "12 kHz energy {high} should fall below 400 Hz energy {low}"
+        );
     }
 
     #[test]

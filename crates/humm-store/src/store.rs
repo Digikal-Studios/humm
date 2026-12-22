@@ -51,6 +51,17 @@ pub struct BuzzImportOutcome {
 /// method's doc comment.
 pub type ModelDisplayColumns = (Option<String>, Option<String>);
 
+/// Buzz's `model_type` column value for a persisted model spec.
+fn model_type_column(model: &ModelSpec) -> &'static str {
+    if model.hf_repo.is_some() {
+        "Hugging Face"
+    } else if model.backend == Backend::OpenAiApi {
+        "OpenAI Whisper API"
+    } else {
+        "Whisper.cpp"
+    }
+}
+
 /// A row from the `transcription` table: a task's metadata, not its
 /// segments (see [`SqliteStore::get_segments`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -1373,11 +1384,7 @@ impl SqliteStore {
             detail: format!("serializing live session options for {id}: {err}"),
         })?;
         let language = options.language.map(|lang| lang.code().to_string());
-        let model_type = if options.model.hf_repo.is_some() {
-            "Hugging Face"
-        } else {
-            "Whisper.cpp"
-        };
+        let model_type = model_type_column(&options.model);
 
         let conn = self.lock();
         conn.execute(
@@ -1519,11 +1526,7 @@ impl TaskStore for SqliteStore {
             Input::Path(path) => (Some(path.display().to_string()), None),
             Input::Url(url) => (None, Some(url.to_string())),
         };
-        let model_type = if spec.options.model.hf_repo.is_some() {
-            "Hugging Face"
-        } else {
-            "Whisper.cpp"
-        };
+        let model_type = model_type_column(&spec.options.model);
         let language = spec.options.language.map(|lang| lang.code().to_string());
         let output_folder = spec
             .output

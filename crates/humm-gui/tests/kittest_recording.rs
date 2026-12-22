@@ -1092,6 +1092,7 @@ impl ArtifactEnsurer for InstantEnsurer {
 enum UploadCall {
     Clear,
     Transcript { text: String, replace: bool },
+    Translation { text: String, replace: bool },
 }
 
 struct RecordingUpload {
@@ -1111,6 +1112,16 @@ impl LiveUpload for RecordingUpload {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push(UploadCall::Transcript {
+                text: text.to_string(),
+                replace,
+            });
+    }
+
+    fn translation(&self, text: &str, replace: bool) {
+        self.calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(UploadCall::Translation {
                 text: text.to_string(),
                 replace,
             });
@@ -1337,37 +1348,39 @@ fn scripted_end_to_end_record_two_utterances_then_stop() {
         "segments must be ordered and non-overlapping: {segments:?}"
     );
 
-    // -- TXT export file, exact bytes (append-below: "text" + separator per
-    //    utterance, no rewrite pass since `export_max_entries` is 0).
-    let export_files: Vec<_> = std::fs::read_dir(&export_dir)
-        .expect("read export dir")
-        .filter_map(Result::ok)
-        .collect();
-    assert_eq!(export_files.len(), 1, "exactly one export file");
-    let export_content = std::fs::read_to_string(export_files[0].path()).expect("read export");
-    assert_eq!(export_content, "utterance one\n\nutterance two\n\n");
-
-    // -- Upload: clear at start, then one "append" transcript call per
-    //    utterance (append-below is never "replace" — that's
-    //    append-and-correct only).
-    let uploads = upload_calls
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
-    assert_eq!(
-        uploads,
-        vec![
-            UploadCall::Clear,
-            UploadCall::Transcript {
-                text: "utterance one".to_string(),
-                replace: false,
-            },
-            UploadCall::Transcript {
-                text: "utterance two".to_string(),
-                replace: false,
-            },
-        ]
-    );
+    // Export and upload run on the side-effect thread, which may still be
+    // finishing after the session reports Stopped.
+    wait_for(&mut harness, "the live export and uploads", {
+        let export_dir = export_dir.clone();
+        let upload_calls = Arc::clone(&upload_calls);
+        move |_app| {
+            let export_ready = std::fs::read_dir(&export_dir)
+                .ok()
+                .and_then(|entries| {
+                    entries
+                        .filter_map(Result::ok)
+                        .find_map(|entry| std::fs::read_to_string(entry.path()).ok())
+                })
+                .is_some_and(|content| content == "utterance one\n\nutterance two\n\n");
+            let uploads = upload_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            export_ready
+                && uploads
+                    == vec![
+                        UploadCall::Clear,
+                        UploadCall::Transcript {
+                            text: "utterance one".to_string(),
+                            replace: false,
+                        },
+                        UploadCall::Transcript {
+                            text: "utterance two".to_string(),
+                            replace: false,
+                        },
+                    ]
+        }
+    });
 
     // -- Restart survival (acceptance #4's automated half): drop and reopen
     //    the same on-disk store — the row and its segments survive intact.

@@ -2832,10 +2832,12 @@ impl HummApp {
                             vm.pending_intent =
                                 Some(crate::recording::RecordingIntent::StopRequested);
                             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                            crate::views::wake_root_for_harvest(ctx);
                         }
                         RecordingStatus::Stopping => {
                             vm.pending_close = true;
                             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                            crate::views::wake_root_for_harvest(ctx);
                         }
                     }
                 }
@@ -3003,11 +3005,17 @@ impl HummApp {
                 self.start_live_session(&vm_arc, ctx);
             }
             Some(crate::recording::RecordingIntent::StopRequested) => {
-                let vm = vm_arc
+                let mut vm = vm_arc
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 if let Some(session) = &vm.session {
                     session.cancel.cancel();
+                } else {
+                    // Record then Stop before the root harvested Start: no
+                    // session exists, so finish the Stopping UI instead of
+                    // waiting for a Stopped that will never arrive.
+                    let deps = Arc::clone(&self.recording_deps);
+                    self.flush_finish_stopping(&mut vm, &deps);
                 }
             }
             None => {}
@@ -3152,6 +3160,11 @@ impl HummApp {
                     options.task,
                     options.language.map(|l| l.code()),
                     model.size.as_str(),
+                    if options.backend == Backend::OpenAiApi {
+                        "OpenAI Whisper API"
+                    } else {
+                        "whisper"
+                    },
                     chrono::Local::now().naive_local(),
                 ))
             });
@@ -3159,6 +3172,9 @@ impl HummApp {
             std::env::var("HUMM_UPLOAD_URL").ok().as_deref(),
             recording_settings.upload_url.as_deref(),
         );
+        let upload: Option<Arc<dyn live_session::LiveUpload>> = upload_url
+            .clone()
+            .map(|url| Arc::from(self.recording_deps.upload_factory.build(url)));
         let session_name = live_session::live_session_name(chrono::Local::now().naive_local());
 
         // F-063 live-translation wiring: build the worker (and its enqueue
@@ -3178,6 +3194,7 @@ impl HummApp {
             mode,
             &recording_settings,
             export_sink.clone(),
+            upload.clone(),
             ctx,
         );
 
@@ -3215,6 +3232,7 @@ impl HummApp {
             session_name,
             export_sink,
             upload_url,
+            upload,
             meter,
             translation_enqueue,
             api_config,
@@ -3225,6 +3243,7 @@ impl HummApp {
             request,
             session_tx,
             session_rx,
+            ctx.clone(),
         );
         let mut vm = vm_arc
             .lock()
@@ -3262,6 +3281,7 @@ impl HummApp {
         mode: RecordingMode,
         recording_settings: &humm_core::settings::RecordingSettings,
         export_sink: Option<Arc<ExportSink>>,
+        upload: Option<Arc<dyn live_session::LiveUpload>>,
         ctx: &egui::Context,
     ) -> (
         Option<crate::live_translation::TranslationEnqueue>,
@@ -3327,6 +3347,7 @@ impl HummApp {
         let store = Arc::clone(&self.services.store);
         let (panel_tx, panel_rx) = mpsc::channel::<String>();
         let repaint_ctx = ctx.clone();
+        let replace_upload = mode == RecordingMode::AppendAndCorrect;
         let on_result: Box<dyn FnMut(String, Option<i64>) + Send> =
             Box::new(move |raw: String, id: Option<i64>| {
                 // Runs on the translator worker thread. Only channel sends /
@@ -3341,6 +3362,9 @@ impl HummApp {
                     && let Err(err) = store.update_segment_translation(row_id, &raw)
                 {
                     log::warn!("live translation: store write failed for segment {row_id}: {err}");
+                }
+                if let Some(upload) = &upload {
+                    upload.translation(&raw, replace_upload);
                 }
                 let _ = panel_tx.send(panel);
                 repaint_ctx.request_repaint();

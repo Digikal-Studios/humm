@@ -95,11 +95,10 @@ const RETRY_DELAY: Duration = Duration::from_millis(200);
 ///   naturally reads `"transcribed on ..."` -- that is plain string
 ///   substitution, not special-cased here.
 /// - `{{ language }}` -> `language`, or `""` when `None`.
-/// - `{{ model_type }}` -> the literal `"whisper"`. Buzz renders
-///   `self.transcription_options.model.model_type.value` (its multi-backend
-///   `ModelType` wire string); humm has one live backend (whisper-rs,
-///   ADR-008), so this is a fixed literal rather than an enum lookup --
-///   documented consolidation, spec §2.4.
+/// - `{{ model_type }}` -> `model_type`. Buzz renders
+///   `self.transcription_options.model.model_type.value`. Local Whisper
+///   keeps the documented `"whisper"` literal; the OpenAI API backend
+///   passes `"OpenAI Whisper API"`.
 /// - `{{ model_size }}` -> `model_size` verbatim (e.g. `"small"`).
 /// - `{{ date_time }}` -> `now` formatted `%d-%b-%Y %H-%M-%S` (e.g.
 ///   `24-Jul-2026 14-03-59`), identical to
@@ -109,6 +108,7 @@ pub fn live_export_file_name(
     task: TaskKind,
     language: Option<&str>,
     model_size: &str,
+    model_type: &str,
     now: NaiveDateTime,
 ) -> String {
     let template = template.unwrap_or(crate::export::DEFAULT_EXPORT_TEMPLATE);
@@ -118,7 +118,7 @@ pub fn live_export_file_name(
         .replace("{{ input_file_name }}", "live recording")
         .replace("{{ task }}", task.as_str())
         .replace("{{ language }}", language.unwrap_or(""))
-        .replace("{{ model_type }}", "whisper")
+        .replace("{{ model_type }}", model_type)
         .replace("{{ model_size }}", model_size)
         .replace("{{ date_time }}", &date_time)
 }
@@ -544,6 +544,7 @@ impl ExportSink {
         task: TaskKind,
         language: Option<&str>,
         model_size: &str,
+        model_type: &str,
         now: NaiveDateTime,
     ) -> ExportSink {
         ExportSink::setup_with_sleeper(
@@ -556,6 +557,7 @@ impl ExportSink {
             task,
             language,
             model_size,
+            model_type,
             now,
             Arc::new(RealSleeper),
         )
@@ -592,10 +594,11 @@ impl ExportSink {
         task: TaskKind,
         language: Option<&str>,
         model_size: &str,
+        model_type: &str,
         now: NaiveDateTime,
         sleeper: Arc<dyn Sleeper>,
     ) -> ExportSink {
-        let name = live_export_file_name(template, task, language, model_size, now);
+        let name = live_export_file_name(template, task, language, model_size, model_type, now);
         let ext_with_dot = format!(".{}", file_type.extension());
         let file_name = format!("{name}{ext_with_dot}");
         let transcript_path = folder.join(&file_name);
@@ -801,6 +804,17 @@ impl UploadClient {
         );
     }
 
+    /// `POST {"kind": "translation", "text": text, "mode": "replace"|"append"}`
+    /// (`on_next_translation`, `:1110-1122`). Same `replace` rule as
+    /// [`Self::transcript`].
+    pub fn translation(&self, text: &str, replace: bool) {
+        let mode = if replace { "replace" } else { "append" };
+        self.post(
+            json!({"kind": "translation", "text": text, "mode": mode}),
+            "Translation upload failed",
+        );
+    }
+
     /// POSTs `body` as JSON (setting `Content-Type: application/json`,
     /// Buzz's explicit header, `:633,1031`) with [`Self::TIMEOUT`]; any
     /// failure -- including failing to build the HTTP client itself, which
@@ -877,14 +891,27 @@ mod tests {
 
     #[test]
     fn default_template_substitutes_task_language_model_and_date() {
-        let name =
-            live_export_file_name(None, TaskKind::Transcribe, Some("en"), "small", fixed_now());
+        let name = live_export_file_name(
+            None,
+            TaskKind::Transcribe,
+            Some("en"),
+            "small",
+            "whisper",
+            fixed_now(),
+        );
         assert_eq!(name, "live recording (transcribed on 24-Jul-2026 14-03-59)");
     }
 
     #[test]
     fn translate_task_reads_translated_on() {
-        let name = live_export_file_name(None, TaskKind::Translate, None, "base", fixed_now());
+        let name = live_export_file_name(
+            None,
+            TaskKind::Translate,
+            None,
+            "base",
+            "whisper",
+            fixed_now(),
+        );
         assert_eq!(name, "live recording (translated on 24-Jul-2026 14-03-59)");
     }
 
@@ -895,6 +922,7 @@ mod tests {
             TaskKind::Transcribe,
             None,
             "small",
+            "whisper",
             fixed_now(),
         );
         assert_eq!(name, "|small");
@@ -907,9 +935,23 @@ mod tests {
             TaskKind::Transcribe,
             None,
             "small",
+            "whisper",
             fixed_now(),
         );
         assert_eq!(name, "whisper");
+    }
+
+    #[test]
+    fn model_type_renders_the_openai_api_label() {
+        let name = live_export_file_name(
+            Some("{{ model_type }}"),
+            TaskKind::Transcribe,
+            None,
+            "small",
+            "OpenAI Whisper API",
+            fixed_now(),
+        );
+        assert_eq!(name, "OpenAI Whisper API");
     }
 
     #[test]
@@ -919,6 +961,7 @@ mod tests {
             TaskKind::Transcribe,
             None,
             "small",
+            "whisper",
             fixed_now(),
         );
         assert_eq!(name, "live recording-transcribe-24-Jul-2026 14-03-59");
@@ -931,6 +974,7 @@ mod tests {
             TaskKind::Transcribe,
             None,
             "small",
+            "whisper",
             fixed_now(),
         );
         assert_eq!(name, "live recording");
@@ -1246,6 +1290,7 @@ mod tests {
             TaskKind::Transcribe,
             None,
             "small",
+            "whisper",
             fixed_now(),
             Arc::new(RealSleeper),
         );
@@ -1267,6 +1312,7 @@ mod tests {
             TaskKind::Transcribe,
             None,
             "small",
+            "whisper",
             fixed_now(),
             Arc::new(RealSleeper),
         );
@@ -1294,6 +1340,7 @@ mod tests {
             TaskKind::Transcribe,
             None,
             "small",
+            "whisper",
             fixed_now(),
             Arc::new(RealSleeper),
         );
@@ -1315,6 +1362,7 @@ mod tests {
             TaskKind::Transcribe,
             None,
             "small",
+            "whisper",
             fixed_now(),
             sleeper,
         );
@@ -1338,6 +1386,7 @@ mod tests {
             TaskKind::Transcribe,
             None,
             "small",
+            "whisper",
             fixed_now(),
             Arc::new(RealSleeper),
         );
@@ -1360,6 +1409,7 @@ mod tests {
             TaskKind::Transcribe,
             None,
             "small",
+            "whisper",
             fixed_now(),
             Arc::new(RealSleeper),
         );
@@ -1387,6 +1437,7 @@ mod tests {
             TaskKind::Transcribe,
             None,
             "small",
+            "whisper",
             fixed_now(),
             Arc::new(RealSleeper),
         );
@@ -1412,6 +1463,7 @@ mod tests {
             TaskKind::Transcribe,
             None,
             "small",
+            "whisper",
             fixed_now(),
             Arc::new(RealSleeper),
         );
@@ -1439,6 +1491,7 @@ mod tests {
             TaskKind::Transcribe,
             None,
             "small",
+            "whisper",
             fixed_now(),
             Arc::new(RealSleeper),
         );
@@ -1565,6 +1618,22 @@ mod tests {
         assert_eq!(
             body,
             json!({"kind": "transcript", "text": "merged text", "mode": "replace"})
+        );
+    }
+
+    #[test]
+    fn upload_translation_posts_kind_translation() {
+        let server = crate::models::test_server::TestServer::start();
+        server.set_route("/", crate::models::test_server::Canned::ok(Vec::new()));
+
+        let client = UploadClient::new(server.base_url());
+        client.translation("bonjour", false);
+
+        let requests = server.requests();
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(
+            body,
+            json!({"kind": "translation", "text": "bonjour", "mode": "append"})
         );
     }
 

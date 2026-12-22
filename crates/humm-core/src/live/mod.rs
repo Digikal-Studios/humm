@@ -1,7 +1,7 @@
 //! Live recording: the realtime transcription loop ported from Buzz's
 //! `recording_transcriber.py` (F-060..F-065, `docs/superpowers/specs/
 //! 2026-07-23-m5-live-recording-design.md`). This module tree holds pure
-//! `humm-core` domain logic -- no threads, no audio APIs; adapters
+//! `humm-core` domain logic -- no audio APIs; adapters
 //! (`humm-audio`, `humm-whisper`) and the GUI drive it. [`export`] is the one
 //! exception to "no I/O": it *is* the live-export engine, so file writes and
 //! blocking HTTP POSTs are its whole job (same "services, not adapters, stay

@@ -24,7 +24,7 @@
 /// function directly, since `ResizerVm::pending_action` is an
 /// `Option<ResizerAction>`, not a bool flag [`latch_root_harvested_intent`]
 /// could take).
-fn wake_root_for_harvest(ctx: &egui::Context) {
+pub(crate) fn wake_root_for_harvest(ctx: &egui::Context) {
     ctx.request_repaint_of(egui::ViewportId::ROOT);
 }
 

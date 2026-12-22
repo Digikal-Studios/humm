@@ -222,6 +222,11 @@ pub trait OutputStream: Send {
     fn play(&mut self) -> Result<(), AudioError>;
     /// Pauses the stream: the `fill` callback stops being invoked.
     fn pause(&mut self) -> Result<(), AudioError>;
+    /// Drops any resampled frames buffered from before a seek so the next
+    /// callback starts at the new position. Default: nothing buffered.
+    fn discard_pending(&mut self) -> Result<(), AudioError> {
+        Ok(())
+    }
 }
 
 /// An audio input device available for live recording.

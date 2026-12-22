@@ -12,6 +12,10 @@ Verification method legend:
 
 ---
 
+## Review-round-2 gap pass (2026-12-22)
+
+Live recording now keeps audio that arrives while a chunk is transcribing, up to Buzz's 3-batch queue cap (F-061). Export writes and upload POSTs, including `kind: translation`, run off the session thread (F-063, F-064). The recording window wakes the main window on Record, Stop, and close. Local live Whisper uses greedy decoding with `best_of` 2 and `--no-timestamps`. A capture that fails to open completes the live row. Capture prefers 16 kHz, keeps channel 0, and lowpasses before downsampling. Playback keeps the fractional cursor, wraps loop interpolation, and drops the resample chunk left by a seek. An OpenAI API task is labeled `OpenAI Whisper API`.
+
 ## Current state (2026-10-31) — 48 `verified` / 2 named exceptions, of 50 rows
 
 The M8 Task 19b sweep below closed at 46 `verified` / 4 named exceptions.

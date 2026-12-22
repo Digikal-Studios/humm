@@ -362,6 +362,9 @@ impl Player {
     pub fn seek(&self, pos: Millis) {
         let frame = self.shared.millis_to_frames(pos);
         self.shared.seek_to(frame);
+        if let Ok(mut stream) = self.stream.lock() {
+            let _ = stream.discard_pending();
+        }
     }
 
     /// Sets the playback speed, clamped to `0.1..=5.0` (spec §2.1). Engages the
@@ -542,7 +545,13 @@ fn make_fill(shared: Arc<Shared>) -> FillCallback {
                 // Linear interpolation between `base` and `base + 1` (the next
                 // frame is clamped to the last frame at the tail).
                 let frac = (cursor - base as f64) as f32;
-                let next = (base + 1).min(total - 1) as usize;
+                let mut next = base + 1;
+                if let Some((lo, hi)) = loop_range
+                    && next >= hi
+                {
+                    next = lo;
+                }
+                let next = next.min(total - 1) as usize;
                 let a = base as usize * ch;
                 let b = next * ch;
                 for (c, s) in frame.iter_mut().enumerate() {
@@ -567,7 +576,10 @@ fn make_fill(shared: Arc<Shared>) -> FillCallback {
         let computed_frame = (cursor as u64).min(total);
         if shared.try_commit(entry_packed, computed_frame) {
             last_seen_packed = pack(unpack(entry_packed).0, computed_frame);
-            cursor = computed_frame as f64;
+            // Keep the fractional cursor. Publishing the integer frame is
+            // only for the shared position clock; the next buffer must
+            // resume from the same fraction or non-integer speeds replay
+            // up to one source frame per callback.
         }
     })
 }
@@ -700,6 +712,44 @@ mod tests {
         assert!(
             h.player.is_playing(),
             "play starts a fresh attempt after a device fault"
+        );
+    }
+
+    #[test]
+    fn non_integer_speed_keeps_the_fractional_cursor_across_buffers() {
+        let mut h = Harness::ramp(200, 1);
+        h.player.set_speed(1.5);
+        h.player.play();
+
+        let first = h.pull(3);
+        // 0.0, 1.5, 3.0 — the next buffer must start at 4.5, not 4.0.
+        assert!((first[0] - 0.0).abs() < 1e-4, "{first:?}");
+        assert!((first[1] - 1.5).abs() < 1e-4, "{first:?}");
+        assert!((first[2] - 3.0).abs() < 1e-4, "{first:?}");
+
+        let second = h.pull(1);
+        assert!(
+            (second[0] - 4.5).abs() < 1e-4,
+            "second buffer restarted on an integer frame: {second:?}"
+        );
+    }
+
+    #[test]
+    fn loop_interpolation_wraps_the_frame_past_the_loop_end() {
+        let mut h = Harness::ramp(500, 1);
+        h.player.set_speed(0.5);
+        h.player.set_loop(Some((Millis(100), Millis(200))));
+        h.player.seek(Millis(199));
+        h.player.play();
+
+        let first = h.pull(1);
+        assert!((first[0] - 199.0).abs() < 1e-3, "{first:?}");
+        // Cursor is now 199.5. The neighbor past the loop end wraps to 100.
+        let second = h.pull(1);
+        let expected = 199.0 + 0.5 * (100.0 - 199.0);
+        assert!(
+            (second[0] - expected).abs() < 1e-3,
+            "loop interpolation read past the loop end: {second:?}"
         );
     }
 

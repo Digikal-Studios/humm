@@ -281,6 +281,7 @@ impl WhisperEngine {
     /// its implementation is a no-op `Ok(())` too).
     pub fn begin_live_session(&mut self) -> Result<(), EngineError> {
         self.live_state.clear();
+        log::info!("live whisper decode: greedy best_of=2, no_timestamps");
         Ok(())
     }
 
@@ -689,12 +690,10 @@ fn build_live_params(
     prompt: &str,
     threads: u32,
 ) -> FullParams<'static, 'static> {
-    // Same beam-search default as file mode (Buzz's whisper-server passes no
-    // sampling flags either, so it also inherits whisper.cpp's default).
-    let mut params = FullParams::new(SamplingStrategy::BeamSearch {
-        beam_size: 5,
-        patience: -1.0,
-    });
+    // whisper-server 1.8.3 defaults to greedy with best_of 2 (`beam_size`
+    // -1). Buzz's live command passes no sampling flags, so the server
+    // keeps that default (`recording_transcriber.py` 550–562).
+    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 2 });
 
     params.set_n_threads(threads as c_int);
     params.set_n_max_text_ctx(8); // Buzz: --max-context 8 (live only; file mode uses 0)
@@ -721,8 +720,10 @@ fn build_live_params(
     params.set_suppress_nst(true); // Buzz: --suppress-nst
     params.set_entropy_thold(2.8); // Buzz: --entropy-thold 2.8
 
-    // Buzz: --no-timestamps. Live mode has no word-timestamps concept at all
-    // (see `LiveOptions`), so this is unconditional, not options-driven.
+    // Buzz: --no-timestamps. That sets whisper.cpp's `no_timestamps`, which
+    // also turns token timestamps off. Live mode has no word-timestamps
+    // concept (see `LiveOptions`), so this is unconditional.
+    params.set_no_timestamps(true);
     params.set_token_timestamps(false);
 
     // No console output; live mode has no progress/segment callbacks at all
@@ -1139,6 +1140,27 @@ mod tests {
         assert!(
             debug.contains("token_timestamps: false"),
             "live params never request word timestamps: {debug}"
+        );
+    }
+
+    #[test]
+    fn live_params_use_greedy_best_of_2_and_no_timestamps() {
+        let debug = format!("{:?}", build_live_params(&live_options(), "", 4));
+        assert!(
+            debug.contains("strategy: 0") || debug.contains("WHISPER_SAMPLING_GREEDY"),
+            "live params should use greedy sampling: {debug}"
+        );
+        assert!(
+            debug.contains("best_of: 2"),
+            "live params should use best_of 2: {debug}"
+        );
+        assert!(
+            debug.contains("no_timestamps: true"),
+            "live params should set --no-timestamps: {debug}"
+        );
+        assert!(
+            !debug.contains("beam_size: 5"),
+            "live params should not use beam search: {debug}"
         );
     }
 
