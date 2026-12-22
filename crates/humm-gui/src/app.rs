@@ -223,7 +223,7 @@ pub struct HummApp {
     live_side_effects: Option<live_session::SideEffectWorker>,
     /// Join handle for a side-effect worker that was shut down without
     /// blocking the UI thread.
-    live_side_effect_drain: Option<std::thread::JoinHandle<()>>,
+    live_side_effect_drain: Vec<std::thread::JoinHandle<()>>,
     /// Whether the live-recording session's engine load may use GPU
     /// (Metal/CoreML) acceleration — resolved once at startup from
     /// `HUMM_FORCE_CPU` (`Self::new`, mirroring `services::init`'s own
@@ -706,7 +706,7 @@ impl HummApp {
             recording: None,
             recording_deps,
             live_side_effects: None,
-            live_side_effect_drain: None,
+            live_side_effect_drain: Vec::new(),
             use_gpu,
             app_event_tx,
             app_event_rx,
@@ -3013,8 +3013,8 @@ impl HummApp {
             Some(crate::recording::RecordingIntent::StartRequested) => {
                 if self
                     .live_side_effect_drain
-                    .as_ref()
-                    .is_some_and(|handle| !handle.is_finished())
+                    .iter()
+                    .any(|handle| !handle.is_finished())
                 {
                     // Leave the intent latched until the previous uploads drain.
                     vm_arc
@@ -3066,15 +3066,15 @@ impl HummApp {
         if let Some(worker) = self.live_side_effects.take()
             && let Some(handle) = worker.shutdown()
         {
-            self.live_side_effect_drain = Some(handle);
+            self.live_side_effect_drain.push(handle);
         }
     }
 
     fn start_live_session(&mut self, vm_arc: &Arc<Mutex<RecordingVm>>, ctx: &egui::Context) {
         if self
             .live_side_effect_drain
-            .as_ref()
-            .is_some_and(|handle| !handle.is_finished())
+            .iter()
+            .any(|handle| !handle.is_finished())
         {
             vm_arc
                 .lock()
@@ -3083,7 +3083,7 @@ impl HummApp {
             ctx.request_repaint();
             return;
         }
-        if let Some(handle) = self.live_side_effect_drain.take() {
+        for handle in self.live_side_effect_drain.drain(..) {
             let _ = handle.join();
         }
         let (device_id, options, meter) = {
@@ -3149,6 +3149,18 @@ impl HummApp {
             old.stop();
         }
         self.drain_live_side_effects();
+        if self
+            .live_side_effect_drain
+            .iter()
+            .any(|handle| !handle.is_finished())
+        {
+            vm_arc
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .pending_intent = Some(crate::recording::RecordingIntent::StartRequested);
+            ctx.request_repaint();
+            return;
+        }
 
         let recording_settings = {
             let settings = self
@@ -4513,7 +4525,7 @@ impl eframe::App for HummApp {
         if let Some(worker) = self.live_side_effects.take() {
             worker.finish();
         }
-        if let Some(handle) = self.live_side_effect_drain.take() {
+        for handle in self.live_side_effect_drain.drain(..) {
             let _ = handle.join();
         }
         if let Some(queue) = self.queue.take() {
