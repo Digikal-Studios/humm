@@ -1056,13 +1056,21 @@ pub fn run_live_session(
     if let Some(upload) = &upload {
         upload.clear();
     }
-    let owned_worker = request.side_effect_worker.or_else(|| {
-        if export.is_some() || upload.is_some() {
-            Some(SideEffectWorker::spawn(export.clone(), upload.clone()))
-        } else {
-            None
-        }
-    });
+    // The UI owns the worker when it passed a sender, so a translation that
+    // finishes after Stop can still POST. Tests leave the sender empty and
+    // the session thread owns the worker for the length of the run.
+    let ui_owns_worker = request.side_effects.is_some();
+    let owned_worker = if ui_owns_worker {
+        None
+    } else {
+        request.side_effect_worker.or_else(|| {
+            if export.is_some() || upload.is_some() {
+                Some(SideEffectWorker::spawn(export.clone(), upload.clone()))
+            } else {
+                None
+            }
+        })
+    };
     let side_effects = request
         .side_effects
         .or_else(|| owned_worker.as_ref().and_then(SideEffectWorker::sender));
@@ -1221,14 +1229,13 @@ pub fn run_live_session(
             }),
         }
     }
-    // Finish export and upload before Stopped. The UI treats Stopped as the
-    // moment another recording may start, and a new session must not share
-    // export files or the upload clear with the previous worker.
+    // Drop the session's sender, then announce Stopped before any join.
+    // The UI owns the worker when translation may still complete after Stop.
     applier.borrow_mut().side_effects = None;
+    sink(SessionMessage::Stopped { measurement });
     if let Some(worker) = owned_worker {
         worker.finish();
     }
-    sink(SessionMessage::Stopped { measurement });
 }
 
 #[cfg(test)]

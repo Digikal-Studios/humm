@@ -218,6 +218,9 @@ pub struct HummApp {
     /// just injected at construction here since [`AudioCapture::start`]
     /// needs `&mut self`).
     recording_deps: Arc<RecordingDeps>,
+    /// Export and upload worker for the current or just-stopped live session.
+    /// Kept after Stop so a translation that finishes later can still POST.
+    live_side_effects: Option<live_session::SideEffectWorker>,
     /// Whether the live-recording session's engine load may use GPU
     /// (Metal/CoreML) acceleration — resolved once at startup from
     /// `HUMM_FORCE_CPU` (`Self::new`, mirroring `services::init`'s own
@@ -699,6 +702,7 @@ impl HummApp {
             speaker_deps,
             recording: None,
             recording_deps,
+            live_side_effects: None,
             use_gpu,
             app_event_tx,
             app_event_rx,
@@ -2964,6 +2968,9 @@ impl HummApp {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             vm.close(&mut settings.recording);
+            if let Some(worker) = self.live_side_effects.take() {
+                worker.finish();
+            }
             // Review fix: the whole window (and its embedded presentation
             // bar) is disappearing, so any presentation edit still sitting
             // in the ~100 ms debounce window must be flushed here too, or
@@ -3101,6 +3108,9 @@ impl HummApp {
         if let Some(old) = old_translator {
             old.stop();
         }
+        if let Some(worker) = self.live_side_effects.take() {
+            worker.finish();
+        }
 
         let recording_settings = {
             let settings = self
@@ -3176,7 +3186,7 @@ impl HummApp {
             .clone()
             .map(|url| Arc::from(self.recording_deps.upload_factory.build(url)));
         let session_name = live_session::live_session_name(chrono::Local::now().naive_local());
-        let side_effect_worker = if export_sink.is_some() || upload.is_some() {
+        self.live_side_effects = if export_sink.is_some() || upload.is_some() {
             Some(live_session::SideEffectWorker::spawn(
                 export_sink.clone(),
                 upload.clone(),
@@ -3184,7 +3194,8 @@ impl HummApp {
         } else {
             None
         };
-        let side_effects = side_effect_worker
+        let side_effects = self
+            .live_side_effects
             .as_ref()
             .and_then(live_session::SideEffectWorker::sender);
 
@@ -3245,7 +3256,7 @@ impl HummApp {
             upload_url,
             upload,
             side_effects,
-            side_effect_worker,
+            side_effect_worker: None,
             meter,
             translation_enqueue,
             api_config,
