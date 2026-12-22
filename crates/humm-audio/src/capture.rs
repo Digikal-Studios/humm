@@ -46,10 +46,11 @@
 //!
 //! # Device ids
 //!
-//! Device ids are the device's name (via cpal's `Display` impl) — cpal
-//! device indices are not stable across enumerations, but names are what
-//! Buzz's own combo box (`audio_devices_combo_box.py`) and this adapter's
-//! `devices()` both key on.
+//! Device ids are the device's display name when that name is unique.
+//! Two inputs that cpal prints the same way get the name plus cpal's
+//! stable device id, so `resolve_device` can open the one the combo
+//! selected. Enumeration indices are not used as ids: they are not stable
+//! across enumerations.
 //!
 //! # Meter ownership: `current_rms` only
 //!
@@ -68,7 +69,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig, SupportedStreamConfigRange};
 use humm_core::boundary::{AudioCapture, AudioDevice, CaptureHandle, MeterSnapshot, SAMPLE_RATE};
 use humm_core::error::AudioError;
@@ -438,28 +439,10 @@ fn open_stream(
 }
 
 /// Resolves `device_id` to a concrete device: `None` means the system default
-/// input device; `Some(id)` matches by name against every enumerated input
-/// device.
+/// input device; `Some(id)` matches the id [`crate::host::input_device_list`]
+/// published for that input.
 fn resolve_device(host: &cpal::Host, device_id: Option<&str>) -> Result<cpal::Device, AudioError> {
-    match device_id {
-        None => host
-            .default_input_device()
-            .ok_or_else(|| AudioError::DeviceUnavailable {
-                detail: "no default input device available — check the system's audio input \
-                     selection"
-                    .to_string(),
-            }),
-        Some(id) => {
-            let mut devices = host
-                .input_devices()
-                .map_err(|e| AudioError::DeviceUnavailable {
-                    detail: format!("could not enumerate input devices: {e}"),
-                })?;
-            devices
-                .find(|d| d.to_string() == id)
-                .ok_or_else(|| AudioError::DeviceNotFound { id: id.to_string() })
-        }
-    }
+    crate::host::resolve_input_device(host, device_id)
 }
 
 /// Builds the direct (16 kHz mono f32, no resample) capture stream.

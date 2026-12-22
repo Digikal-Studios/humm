@@ -232,7 +232,8 @@ pub trait OutputStream: Send {
 /// An audio input device available for live recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioDevice {
-    /// Stable device identifier (name-based, as exposed by the adapter like cpal).
+    /// Stable device identifier. The adapter uses the display name when that
+    /// name is unique, and a disambiguated id when two inputs share a name.
     pub id: String,
     /// User-friendly device name.
     pub name: String,

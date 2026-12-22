@@ -361,6 +361,7 @@ impl WhisperEngine {
                 detail: format!("failed to create whisper state: {e}"),
             })?;
 
+        let decode = format!("{params:?}");
         let run = state.full(params, samples);
 
         // Same convention as `transcribe`: cancellation makes whisper abort
@@ -372,6 +373,15 @@ impl WhisperEngine {
         run.map_err(|e| EngineError::Inference {
             detail: e.to_string(),
         })?;
+
+        let token_timestamps = live_token_timestamps_returned(state);
+        let greedy = decode.contains("WHISPER_SAMPLING_GREEDY") || decode.contains("strategy: 0");
+        let beam = decode.contains("beam_size: 5");
+        let no_timestamps = decode.contains("no_timestamps: true");
+        let token_timestamps_param = decode.contains("token_timestamps: true");
+        log::info!(
+            "live whisper decode settings: greedy={greedy} beam={beam} no_timestamps={no_timestamps} token_timestamps_param={token_timestamps_param}; token timestamps returned={token_timestamps}"
+        );
 
         let segment_texts: Vec<Cow<'_, str>> = state
             .as_iter()
@@ -882,6 +892,19 @@ fn centiseconds_f32_to_sample(cs: f32) -> usize {
 
 /// Reconstructs per-word (or per-character) segments from each finished
 /// segment's token data and emits them to `sink` — the word-level-timings path
+/// True when any live token came back with a timestamp. whisper.cpp leaves
+/// `t0` and `t1` negative when token timestamps were not produced.
+fn live_token_timestamps_returned(state: &whisper_rs::WhisperState) -> bool {
+    state.as_iter().any(|segment| {
+        (0..segment.n_tokens()).any(|index| {
+            segment.get_token(index).is_some_and(|token| {
+                let data = token.token_data();
+                data.t0 >= 0 && data.t1 >= 0
+            })
+        })
+    })
+}
+
 /// (`buzz/transcriber/whisper_cpp.py:240-319`), delegating the grouping to
 /// [`group_words`]. Token times (raw, on the VAD-filtered timeline under VAD)
 /// are remapped to the original timeline via `remap` before grouping.
