@@ -12,6 +12,10 @@ Verification method legend:
 
 ---
 
+## Review-round-2 gap pass (2026-12-22)
+
+Live recording now keeps audio that arrives while a chunk is transcribing, up to Buzz's 3-batch queue cap (F-061). Export writes and upload POSTs, including `kind: translation`, run off the session thread (F-063, F-064). The recording window wakes the main window on Record, Stop, and close. Local live Whisper uses greedy decoding with `best_of` 2 and `--no-timestamps`. A capture that fails to open completes the live row. Capture prefers 16 kHz, keeps channel 0, and lowpasses before downsampling. Playback keeps the fractional cursor, wraps loop interpolation, and drops the resample chunk left by a seek. An OpenAI API task is labeled `OpenAI Whisper API`.
+
 ## Current state (2026-10-31) — 48 `verified` / 2 named exceptions, of 50 rows
 
 The M8 Task 19b sweep below closed at 46 `verified` / 4 named exceptions.
@@ -71,11 +75,19 @@ the row itself** — the M5/M7 precedent, never a silent omission.
 F-031 and F-111 in the table above were closed on 2026-10-31; see Current state.
 The prose in this section is the 2026-07-27 record and is left as written.
 
+Review round 2 (Buzz `d09fedf`) changed a few verified behaviors in place:
+folder watch records the moved path and names exports from it (F-030);
+Buzz import copies `speaker` and a later launch can fill empty speakers
+when the Buzz text is unchanged (F-029); transcript search matches composed
+and decomposed characters (F-082); translation requests use Buzz's 600 s
+timeout (F-031). The CLI downloads the tiny model for language detection
+when that setting is on and no ggml is cached (F-114).
+
 
 ## Buzz `main` production carve-outs (HUM-28)
 
 The M8 record above closed that sweep's 50-row matrix against Buzz behavior
-as of 2026-07-27. Current Buzz `main` (`1a6b889` and later) also includes engines
+as of 2026-07-27. Current Buzz `main` (`d09fedf` and later) also includes engines
 and surfaces that humm **deliberately does not ship**. Those are named exceptions
 for public copy — not silent gaps and not matrix rows to flip:
 

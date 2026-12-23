@@ -112,7 +112,8 @@ pub trait SegmentSink {
 
 /// Live audio capture (M5 as-built, ADR-005/ADR-021; `humm-audio::CpalCapture`).
 /// `device_id` (not a whole `&AudioDevice`, the original sketch's shape) is
-/// the stable name-based id `AudioCapture::devices()` itself returns —
+/// the id `AudioCapture::devices()` itself returns (the display name when
+/// that name is unique, otherwise a disambiguated id) —
 /// `None` requests the system default. The adapter guarantees `sink` always
 /// sees 16 kHz mono f32 regardless of the device's native config (ADR-005's
 /// fallback path), but the two operations split across two places: the RT

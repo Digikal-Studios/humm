@@ -6,25 +6,25 @@
 /// the root's own update pass — actually gets to run.
 ///
 /// **This is the crate-wide invariant for every child-viewport → root
-/// intent**: the viewer, resizer, and Speaker-ID windows are all *deferred*
-/// child viewports (`ctx.show_viewport_deferred`); a click landing directly
-/// on one repaints only that child, never the root, so an intent flag/value
-/// set on a VM without also calling this could sit unconsumed until
-/// something unrelated happened to repaint the root — observed as a ~90 s
-/// stall in the M8 windowed acceptance pass (Task 17 defect 2,
-/// `docs/gui-manual/M8.md` §8.1). This is the inverse of
+/// intent**: the viewer, resizer, Speaker-ID, and recording windows are all
+/// *deferred* child viewports (`ctx.show_viewport_deferred`); a click
+/// landing directly on one repaints only that child, never the root, so an
+/// intent flag/value set on a VM without also calling this could sit
+/// unconsumed until something unrelated happened to repaint the root —
+/// observed as a ~90 s stall in the M8 windowed acceptance pass (Task 17
+/// defect 2, `docs/gui-manual/M8.md` §8.1). This is the inverse of
 /// `app.rs::HummApp::repaint_other_open_viewports` (Task 11's fix,
 /// root → children): here it's child → root.
 ///
 /// Every call site that sets a root-harvested intent must call this (or
 /// [`latch_root_harvested_intent`], its bool-flag convenience wrapper)
 /// before returning from the click handler: `views::viewer`'s Resize/
-/// Identify Speakers buttons, `views::speaker_id`'s Save button, and
-/// `views::resizer`'s Extend/Resize/Merge buttons (the latter three via this
-/// function directly, since `ResizerVm::pending_action` is an
-/// `Option<ResizerAction>`, not a bool flag [`latch_root_harvested_intent`]
-/// could take).
-fn wake_root_for_harvest(ctx: &egui::Context) {
+/// Identify Speakers buttons, `views::speaker_id`'s Save button,
+/// `views::recording`'s Record/Stop button, and `views::resizer`'s
+/// Extend/Resize/Merge buttons (the latter via this function directly,
+/// since `ResizerVm::pending_action` is an `Option<ResizerAction>`, not a
+/// bool flag [`latch_root_harvested_intent`] could take).
+pub(crate) fn wake_root_for_harvest(ctx: &egui::Context) {
     ctx.request_repaint_of(egui::ViewportId::ROOT);
 }
 

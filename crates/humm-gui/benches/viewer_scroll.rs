@@ -131,6 +131,7 @@ fn synthetic_rows(count: usize) -> Vec<SegmentRow> {
             } else {
                 String::new()
             },
+            speaker: String::new(),
         });
     }
     rows

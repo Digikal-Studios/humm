@@ -148,6 +148,7 @@ fn encode_args(dest: &Path) -> Vec<OsString> {
         OsString::from("-"),
         OsString::from("-loglevel"),
         OsString::from("error"),
+        OsString::from("--"),
         dest.as_os_str().to_os_string(),
     ]
 }
@@ -185,6 +186,7 @@ mod tests {
             "-",
             "-loglevel",
             "error",
+            "--",
             "/tmp/out.mp3",
         ]
         .into_iter()

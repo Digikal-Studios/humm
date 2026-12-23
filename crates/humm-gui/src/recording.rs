@@ -30,6 +30,7 @@
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -515,20 +516,36 @@ fn run_meter_only_drain(
     meter: Arc<MeterSnapshot>,
     cancel: CancelToken,
     sleeper: &dyn Sleeper,
+    keep_opening_audio: Arc<AtomicBool>,
+    opening_audio: Arc<Mutex<Vec<f32>>>,
 ) {
     let mut drain = MeterOnlyDrain::new(SAMPLE_RATE as usize);
     let mut scratch = Vec::new();
-    while !cancel.is_canceled() {
+    loop {
         scratch.clear();
         while let Ok(sample) = consumer.pop() {
             scratch.push(sample);
         }
         if scratch.is_empty() {
+            if cancel.is_canceled() {
+                break;
+            }
             sleeper.sleep(DRAIN_POLL_INTERVAL);
             continue;
         }
+        if keep_opening_audio.load(Ordering::Relaxed) {
+            opening_audio
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .extend(scratch.iter().copied());
+        }
         if let Some(rms) = drain.push(&scratch) {
             meter.set_average_rms(rms);
+        }
+        if cancel.is_canceled() {
+            // Capture is already stopped, so one last pass collects the
+            // samples that landed while this loop was shutting down.
+            continue;
         }
     }
 }
@@ -539,8 +556,19 @@ fn spawn_meter_only_drain(
     consumer: rtrb::Consumer<f32>,
     meter: Arc<MeterSnapshot>,
     cancel: CancelToken,
+    keep_opening_audio: Arc<AtomicBool>,
+    opening_audio: Arc<Mutex<Vec<f32>>>,
 ) -> JoinHandle<()> {
-    std::thread::spawn(move || run_meter_only_drain(consumer, meter, cancel, &RealSleeper))
+    std::thread::spawn(move || {
+        run_meter_only_drain(
+            consumer,
+            meter,
+            cancel,
+            &RealSleeper,
+            keep_opening_audio,
+            opening_audio,
+        )
+    })
 }
 
 /// The live-recording window's state (F-060). Owned by `app.rs` behind
@@ -693,6 +721,11 @@ pub struct RecordingVm {
     meter_only_handle: Option<Box<dyn CaptureHandle>>,
     meter_only_cancel: Option<CancelToken>,
     meter_only_thread: Option<JoinHandle<()>>,
+    /// Samples captured after Record and before the session capture starts.
+    /// The meter keeps running across a wait for the previous upload drain,
+    /// so the opening of the new recording is not dropped.
+    opening_audio: Arc<Mutex<Vec<f32>>>,
+    keep_opening_audio: Arc<AtomicBool>,
     /// `HUMM_SMOKE_METER_FRAME_LOG` acceptance instrumentation (M5 Task 14,
     /// spec §8 item 5) — opened on Record, flushed (via [`MeterFrameLog`]'s
     /// `Drop`) on Stop. `None` for the entire lifetime of every ordinary
@@ -765,6 +798,8 @@ impl RecordingVm {
             meter_only_handle: None,
             meter_only_cancel: None,
             meter_only_thread: None,
+            opening_audio: Arc::new(Mutex::new(Vec::new())),
+            keep_opening_audio: Arc::new(AtomicBool::new(false)),
             meter_frame_log: None,
         };
         vm.start_meter_only_capture(deps);
@@ -785,9 +820,10 @@ impl RecordingVm {
     /// Record/Stop button clicked (Buzz `on_record_button_clicked`,
     /// `:591-621`).
     ///
-    /// Stopped→Recording: tears down the meter-only capture, resets the
-    /// meter (Buzz `audio_meter_widget.reset_amplitude()`, called *before*
-    /// the transcriber starts), clears the panel/any stale error dialog,
+    /// Stopped→Recording: keeps the meter capture running until the session
+    /// opens the device, resets the meter (Buzz
+    /// `audio_meter_widget.reset_amplitude()`, called *before* the
+    /// transcriber starts), clears the panel/any stale error dialog,
     /// disables the options/device controls (via `status`, which the render
     /// fn reads), and shows the presentation options bar. Latches
     /// [`Self::pending_intent`] so `app.rs`'s harvest starts the real
@@ -812,7 +848,14 @@ impl RecordingVm {
     pub fn on_record_clicked(&mut self, _deps: &RecordingDeps) {
         match self.status {
             RecordingStatus::Stopped => {
-                self.stop_meter_only_capture();
+                // Keep the meter capture running until the session capture
+                // starts. A Record that has to wait for the previous upload
+                // drain would otherwise drop the opening audio.
+                self.opening_audio
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clear();
+                self.keep_opening_audio.store(true, Ordering::Relaxed);
                 self.meter.reset();
                 self.meter_current_amplitude = 0.0;
                 self.status = RecordingStatus::Recording;
@@ -896,6 +939,11 @@ impl RecordingVm {
         // it need not have failed a 3rd time or ever sent another
         // successful chunk).
         self.chunk_skipped_warning = None;
+        self.keep_opening_audio.store(false, Ordering::Relaxed);
+        self.opening_audio
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
         self.start_meter_only_capture(deps);
         self.meter_frame_log = None; // flushes via MeterFrameLog::Drop
         self.presentation.flush_pending_save(presentation_settings)
@@ -947,15 +995,29 @@ impl RecordingVm {
         self.live_translator.is_some()
     }
 
+    /// Stops the meter capture and returns the samples held since Record.
+    /// Called when the live session is about to open the same device.
+    pub(crate) fn release_meter_for_session(&mut self) -> Vec<f32> {
+        self.stop_meter_only_capture();
+        self.keep_opening_audio.store(false, Ordering::Relaxed);
+        std::mem::take(
+            &mut *self
+                .opening_audio
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
+    }
+
     /// Stops and joins any running meter-only capture (idempotent — a no-op
     /// when none is running). Always run before starting a new one, and on
-    /// window close/Record click.
+    /// window close/Record click. Capture stops first so its final samples
+    /// land in the ring before the drain thread exits.
     fn stop_meter_only_capture(&mut self) {
-        if let Some(cancel) = self.meter_only_cancel.take() {
-            cancel.cancel();
-        }
         if let Some(handle) = self.meter_only_handle.take() {
             handle.stop();
+        }
+        if let Some(cancel) = self.meter_only_cancel.take() {
+            cancel.cancel();
         }
         if let Some(thread) = self.meter_only_thread.take() {
             let _ = thread.join();
@@ -987,8 +1049,13 @@ impl RecordingVm {
         ) {
             Ok(handle) => {
                 let cancel = CancelToken::new();
-                let thread =
-                    spawn_meter_only_drain(consumer, Arc::clone(&self.meter), cancel.clone());
+                let thread = spawn_meter_only_drain(
+                    consumer,
+                    Arc::clone(&self.meter),
+                    cancel.clone(),
+                    Arc::clone(&self.keep_opening_audio),
+                    Arc::clone(&self.opening_audio),
+                );
                 self.meter_only_handle = Some(handle);
                 self.meter_only_cancel = Some(cancel);
                 self.meter_only_thread = Some(thread);
@@ -1454,6 +1521,70 @@ mod tests {
     }
 
     #[test]
+    fn record_click_keeps_the_meter_capture_until_the_session_starts() {
+        let deps = mock_deps(vec![device("a", "Device A", true)]);
+        let mut vm = RecordingVm::open(&deps, &Settings::default());
+        vm.on_record_clicked(&deps);
+
+        assert!(vm.meter_only_handle.is_some());
+        vm.opening_audio
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .extend_from_slice(&[0.25, -0.5]);
+
+        let held = vm.release_meter_for_session();
+        assert_eq!(held, vec![0.25, -0.5]);
+        assert!(vm.meter_only_handle.is_none());
+    }
+
+    #[test]
+    fn opening_audio_keeps_samples_past_the_session_ring() {
+        let extra = 32;
+        let total = crate::live_session::SESSION_RING_CAPACITY + extra;
+        let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(total);
+        for i in 0..total {
+            producer
+                .push(i as f32)
+                .expect("ring holds the opening burst");
+        }
+        let meter = Arc::new(MeterSnapshot::new());
+        let cancel = CancelToken::new();
+        let keep = Arc::new(AtomicBool::new(true));
+        let opening = Arc::new(Mutex::new(Vec::new()));
+        let thread = spawn_meter_only_drain(
+            consumer,
+            Arc::clone(&meter),
+            cancel.clone(),
+            Arc::clone(&keep),
+            Arc::clone(&opening),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let held = opening
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len();
+            if held >= total {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "drain held {held} of {total} opening samples"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cancel.cancel();
+        thread.join().expect("drain thread");
+        let held = opening
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        assert_eq!(held.len(), total);
+        assert_eq!(held[0], 0.0);
+        assert_eq!(held[total - 1], (total - 1) as f32);
+    }
+
+    #[test]
     fn second_record_click_moves_recording_to_stopping_and_latches_stop_intent() {
         // Two-phase stop (spec §2.1, Task 11): the click only latches the
         // stop intent and moves to `Stopping` — the UI restore (bars,
@@ -1597,18 +1728,18 @@ mod tests {
         // Open started a meter-only capture (a default device exists).
         assert!(vm.meter_only_thread.is_some());
 
-        vm.on_record_clicked(&deps); // Stopped -> Recording: tears the meter-only capture down.
+        vm.on_record_clicked(&deps); // Stopped -> Recording: meter keeps running until the session starts.
         assert_eq!(vm.status, RecordingStatus::Recording);
         assert!(
-            vm.meter_only_thread.is_none(),
-            "the Record click stops meter-only capture (the session owns capture now)"
+            vm.meter_only_thread.is_some(),
+            "the Record click keeps meter capture until the session opens the device"
         );
 
         vm.on_device_changed("b".to_string(), &deps);
 
         assert_eq!(vm.selected_device, Some("b".to_string()));
         assert!(
-            vm.meter_only_thread.is_none(),
+            vm.meter_only_thread.is_some(),
             "a device change while Recording must NOT restart meter-only capture"
         );
     }

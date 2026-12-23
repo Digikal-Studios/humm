@@ -78,7 +78,8 @@ pub struct DownloadProgress {
 /// Downloads and verifies whisper.cpp ggml models (optionally with a CoreML
 /// encoder) and the Silero VAD model into a flat cache root.
 pub struct ModelDownloader {
-    client: reqwest::blocking::Client,
+    client: reqwest::Client,
+    runtime: tokio::runtime::Runtime,
     root: PathBuf,
     hf_base: String,
 }
@@ -96,7 +97,8 @@ impl ModelDownloader {
     /// instead of the real HuggingFace host — for tests and mirrors.
     pub fn with_hf_base(root: impl Into<PathBuf>, hf_base: impl Into<String>) -> Self {
         ModelDownloader {
-            client: download_client(),
+            client: download_client(DOWNLOAD_TIMEOUT),
+            runtime: download_runtime(),
             root: root.into(),
             hf_base: hf_base.into(),
         }
@@ -290,11 +292,7 @@ impl ModelDownloader {
             }),
             [file] => {
                 let final_path = self.root.join(registry::hf_repo_model_file_name(repo));
-                let url = format!(
-                    "{}/{}/resolve/main/{file}",
-                    self.hf_base,
-                    encode_hf_repo(repo)
-                );
+                let url = hf_resolve_url(&self.hf_base, repo, file);
                 self.ensure_artifact(&url, &final_path, None, progress, cancel)?;
                 Ok(ResolvedModel {
                     path: final_path,
@@ -471,7 +469,7 @@ impl ModelDownloader {
     /// appends rather than truncates).
     fn download_body(
         &self,
-        response: reqwest::blocking::Response,
+        response: reqwest::Response,
         final_path: &Path,
         sha_repo: Option<&str>,
         resumed_range: bool,
@@ -589,15 +587,19 @@ impl ModelDownloader {
         progress: &mut dyn FnMut(DownloadProgress),
         cancel: &CancelToken,
     ) -> Result<(), ModelError> {
+        let ggml_name = size.ggml_name();
+        let target_dir = coreml_encoder_dir(&self.root, size);
+        // One lock for the whole zip download and extract, taken before the
+        // fast path so two callers cannot both observe Missing (D-02).
+        let encoder_lock = artifact_lock(&target_dir);
+        let _encoder_guard = lock_recover(&encoder_lock);
+
         // Both terminal states — a complete extracted encoder and a recorded
         // "upstream has none" — need no work and no network.
         match coreml_state(&self.root, size) {
             CoremlState::Complete | CoremlState::KnownAbsent => return Ok(()),
             CoremlState::Missing => {}
         }
-
-        let ggml_name = size.ggml_name();
-        let target_dir = coreml_encoder_dir(&self.root, size);
 
         let repo = repo_for(size)?;
         let url = registry::coreml_zip_url_with_base(&self.hf_base, size)?;
@@ -650,17 +652,16 @@ impl ModelDownloader {
             )?;
         }
 
-        // No `tempfile` dependency in production code (Global Constraint
-        // 10) — use a fixed, root-scoped scratch directory instead, wiped
-        // before use in case a previous run was interrupted.
-        let extract_dir = self.root.join(".humm-coreml-extract");
-        if extract_dir.exists() {
-            std::fs::remove_dir_all(&extract_dir)?;
-        }
+        // A fresh directory per extract so two sizes cannot delete each
+        // other's scratch tree (Buzz uses a temp directory per download).
+        let extract_dir = self
+            .root
+            .join(format!(".humm-coreml-extract-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&extract_dir)?;
-        extract_zip_archive(&zip_path, &extract_dir)?;
-        place_coreml_contents(&extract_dir, &target_dir)?;
-        std::fs::remove_dir_all(&extract_dir)?;
+        let extracted = extract_zip_archive(&zip_path, &extract_dir)
+            .and_then(|()| place_coreml_contents(&extract_dir, &target_dir));
+        let _ = std::fs::remove_dir_all(&extract_dir);
+        extracted?;
 
         std::fs::remove_file(&zip_path)?;
         Ok(())
@@ -721,9 +722,12 @@ impl ModelDownloader {
                 detail: format!("{url}: HTTP {}", response.status()),
             });
         }
-        let text = response.text().map_err(|e| ModelError::Http {
-            detail: e.to_string(),
-        })?;
+        let text = self
+            .runtime
+            .block_on(response.text())
+            .map_err(|e| ModelError::Http {
+                detail: e.to_string(),
+            })?;
         find_sha256(&text, file_name).map_err(|err| ModelError::Http {
             detail: format!("{url}: malformed tree response: {err}"),
         })
@@ -748,9 +752,12 @@ impl ModelDownloader {
                 ),
             });
         }
-        let text = response.text().map_err(|e| ModelError::Http {
-            detail: format!("listing Hugging Face repo '{repo}' files: {url}: {e}"),
-        })?;
+        let text = self
+            .runtime
+            .block_on(response.text())
+            .map_err(|e| ModelError::Http {
+                detail: format!("listing Hugging Face repo '{repo}' files: {url}: {e}"),
+            })?;
         let info: HfModelInfo = serde_json::from_str(&text).map_err(|e| ModelError::Http {
             detail: format!(
                 "Hugging Face repo '{repo}' returned a malformed API response ({url}): {e}"
@@ -762,21 +769,21 @@ impl ModelDownloader {
     /// Sends a `GET` request, optionally with a `Range` header. Only
     /// transport-level failures become `Err`; the caller inspects
     /// `response.status()` itself (some callers treat 404 specially).
-    fn send_get(
-        &self,
-        url: &str,
-        range: Option<&str>,
-    ) -> Result<reqwest::blocking::Response, ModelError> {
+    fn send_get(&self, url: &str, range: Option<&str>) -> Result<reqwest::Response, ModelError> {
         let client = self.client.clone();
         let url_owned = url.to_string();
         let range_owned = range.map(str::to_string);
         let (tx, rx) = mpsc::channel();
+        let runtime = self.runtime.handle().clone();
         std::thread::spawn(move || {
-            let mut request = client.get(&url_owned);
-            if let Some(r) = range_owned.as_deref() {
-                request = request.header(reqwest::header::RANGE, r);
-            }
-            let _ = tx.send(request.send());
+            let outcome = runtime.block_on(async move {
+                let mut request = client.get(&url_owned);
+                if let Some(r) = range_owned.as_deref() {
+                    request = request.header(reqwest::header::RANGE, r);
+                }
+                request.send().await
+            });
+            let _ = tx.send(outcome);
         });
         match rx.recv_timeout(DOWNLOAD_TIMEOUT) {
             Ok(Ok(response)) => Ok(response),
@@ -799,7 +806,7 @@ impl ModelDownloader {
     /// for a future resume (`ModelError::Canceled`).
     fn write_response_stream(
         &self,
-        mut response: reqwest::blocking::Response,
+        mut response: reqwest::Response,
         partial_path: &Path,
         file_name: &str,
         range_requested: bool,
@@ -851,16 +858,16 @@ impl ModelDownloader {
         // memory. A full channel blocks the reader, which stops socket reads
         // and applies TCP backpressure. Dropping `rx` unblocks a waiting send.
         let (tx, rx) = std::sync::mpsc::sync_channel(DOWNLOAD_CHUNK_QUEUE);
+        let runtime = self.runtime.handle().clone();
         std::thread::spawn(move || {
-            let mut buf = [0u8; 8192];
             loop {
-                match response.read(&mut buf) {
-                    Ok(0) => {
+                match runtime.block_on(response.chunk()) {
+                    Ok(None) => {
                         let _ = tx.send(Ok(None));
                         break;
                     }
-                    Ok(n) => {
-                        if tx.send(Ok(Some(buf[..n].to_vec()))).is_err() {
+                    Ok(Some(chunk)) => {
+                        if tx.send(Ok(Some(chunk.to_vec()))).is_err() {
                             break;
                         }
                     }
@@ -910,10 +917,11 @@ const DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30)
 /// at most 8 KiB, so the queue stays small while the writer catches up.
 const DOWNLOAD_CHUNK_QUEUE: usize = 8;
 
-fn download_client() -> reqwest::blocking::Client {
+fn download_client(read_timeout: std::time::Duration) -> reqwest::Client {
     loop {
-        match crate::http::blocking_client_builder()
+        match crate::http::async_client_builder()
             .connect_timeout(DOWNLOAD_TIMEOUT)
+            .read_timeout(read_timeout)
             .build()
         {
             Ok(client) => return client,
@@ -922,6 +930,15 @@ fn download_client() -> reqwest::blocking::Client {
             }
         }
     }
+}
+
+fn download_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_time()
+        .enable_io()
+        .build()
+        .expect("model download runtime")
 }
 
 /// The HuggingFace tree-listing API URL for `repo` at a given `base` —
@@ -943,6 +960,15 @@ fn hf_repo_api_url(base: &str, repo: &str) -> String {
 /// similar characters cannot change the request URL. `/` between owner and
 /// name stays a path separator. Valid ids such as `openai/whisper-tiny`
 /// are unchanged.
+fn hf_resolve_url(base: &str, repo: &str, file: &str) -> String {
+    format!(
+        "{}/{}/resolve/main/{}",
+        base,
+        encode_hf_repo(repo),
+        encode_hf_repo(file)
+    )
+}
+
 fn encode_hf_repo(repo: &str) -> String {
     repo.split('/')
         .map(encode_hf_path_segment)
@@ -1467,12 +1493,64 @@ fn place_coreml_contents(extracted: &Path, target_dir: &Path) -> Result<(), Mode
         }
     }
 
-    if symlink_target_escapes(target_dir, extracted)? {
+    // A symlink that stayed inside the extract tree can point at a sibling
+    // model file after this rename (`../ggml-tiny.bin`). Refuse any link
+    // whose target is outside the encoder directory.
+    if tree_has_escaping_symlink(target_dir)? {
+        let _ = std::fs::remove_dir_all(target_dir);
         return Err(zip_path_error(
-            "CoreML zip symlink target leaves the extract directory",
+            "CoreML zip symlink target leaves the encoder directory",
         ));
     }
-    std::fs::write(target_dir.join(registry::SENTINEL_SUFFIX), b"")?;
+    write_sentinel_nofollow(target_dir)?;
+    Ok(())
+}
+
+/// `true` when any symlink under `root` resolves outside `root`.
+fn tree_has_escaping_symlink(root: &Path) -> Result<bool, ModelError> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let meta = match std::fs::symlink_metadata(&current) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err.into()),
+        };
+        if meta.file_type().is_symlink() {
+            let target = std::fs::read_link(&current)?;
+            if proposed_symlink_escapes(&current, &target, root) {
+                return Ok(true);
+            }
+            continue;
+        }
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(&current)? {
+                stack.push(entry?.path());
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Writes the completeness marker without following a symlink. `create_new`
+/// fails if the path already exists, including as a link.
+fn write_sentinel_nofollow(dir: &Path) -> Result<(), ModelError> {
+    let path = dir.join(registry::SENTINEL_SUFFIX);
+    let mut file = match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(zip_path_error("CoreML completeness marker is a symlink"));
+        }
+        Ok(_) => std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&path)?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?,
+        Err(err) => return Err(err.into()),
+    };
+    use std::io::Write;
+    file.write_all(b"")?;
     Ok(())
 }
 
@@ -1494,6 +1572,81 @@ mod tests {
         assert_eq!(
             hf_repo_api_url("https://huggingface.co", "foo/bar?x=1"),
             "https://huggingface.co/api/models/foo/bar%3Fx%3D1"
+        );
+        let url = hf_resolve_url("https://huggingface.co", "openai/whisper", "a?.bin");
+        assert_eq!(
+            url,
+            "https://huggingface.co/openai/whisper/resolve/main/a%3F.bin"
+        );
+        assert_eq!(
+            hf_resolve_url(
+                "https://huggingface.co",
+                "openai/whisper",
+                "models/ggml-a?.bin"
+            ),
+            "https://huggingface.co/openai/whisper/resolve/main/models/ggml-a%3F.bin"
+        );
+        assert!(
+            !url.contains('?'),
+            "a question mark in the file name must not start a query"
+        );
+    }
+
+    #[test]
+    fn a_stalled_download_body_errors_within_the_read_timeout() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let closed = Arc::new(AtomicBool::new(false));
+        let closed_thread = Arc::clone(&closed);
+        std::thread::spawn(move || {
+            let Ok((mut sock, _)) = listener.accept() else {
+                return;
+            };
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf);
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n");
+            let _ = sock.read(&mut buf);
+            closed_thread.store(true, Ordering::SeqCst);
+        });
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let downloader = ModelDownloader {
+            client: download_client(Duration::from_millis(200)),
+            runtime: download_runtime(),
+            root: dir.path().to_path_buf(),
+            hf_base: format!("http://{addr}"),
+        };
+        let dest = dir.path().join("file.bin");
+        let started = Instant::now();
+        let err = downloader
+            .download_and_verify(
+                &format!("http://{addr}/file.bin"),
+                &dest,
+                None,
+                &mut |_| {},
+                &CancelToken::new(),
+            )
+            .expect_err("stalled body");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "read timeout should fail the body, got {err:?} after {:?}",
+            started.elapsed()
+        );
+        assert!(matches!(err, ModelError::Http { .. }), "{err:?}");
+        for _ in 0..50 {
+            if closed.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            closed.load(Ordering::SeqCst),
+            "the stalled socket must close when the read times out"
         );
     }
 
@@ -1882,6 +2035,33 @@ mod tests {
                 .is_none()
         );
         assert!(!target_dir.join(registry::SENTINEL_SUFFIX).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn place_coreml_contents_refuses_a_symlink_that_escapes_only_after_rename() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let weights = dir.path().join("ggml-tiny.bin");
+        std::fs::write(&weights, b"weights-must-survive").expect("weights");
+        let nested = dir.path().join("extracted").join("OnlyDir");
+        std::fs::create_dir_all(&nested).expect("mkdir");
+        std::fs::write(nested.join("model.mlmodel"), b"model").expect("model");
+        // Not the completeness marker: `write_sentinel_nofollow` already
+        // refuses a marker symlink, so that case would still pass if the
+        // post-rename tree check were removed. This link is an ordinary
+        // file whose target stays inside the extract tree and only leaves
+        // the encoder directory after the rename.
+        std::os::unix::fs::symlink("../ggml-tiny.bin", nested.join("weights-link"))
+            .expect("symlink");
+
+        let target_dir = dir.path().join("ggml-tiny-encoder.mlmodelc");
+        let err = place_coreml_contents(&dir.path().join("extracted"), &target_dir)
+            .expect_err("symlink escapes after rename");
+        assert!(matches!(err, ModelError::Io(_)), "error was {err:?}");
+        assert_eq!(
+            std::fs::read(&weights).expect("weights still readable"),
+            b"weights-must-survive"
+        );
     }
 
     #[test]

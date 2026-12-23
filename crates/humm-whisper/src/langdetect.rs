@@ -185,6 +185,8 @@ impl LanguageDetector for WhisperLangDetector {
         })?;
 
         let threads = default_threads() as usize;
+        // whisper.cpp does not poll the cancel token inside this call.
+        log::debug!("language mel running; cancel is observed when this call returns");
         state
             .pcm_to_mel(audio.samples(), threads)
             .map_err(|e| EngineError::Inference {

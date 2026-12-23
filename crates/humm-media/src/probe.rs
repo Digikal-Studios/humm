@@ -46,6 +46,7 @@ impl MediaProber for FfprobeProber {
                 "json",
                 "-show_format",
                 "-show_streams",
+                "--",
             ])
             .arg(path)
             .stdin(Stdio::null());
@@ -157,16 +158,20 @@ fn parse_probe_json(bytes: &[u8]) -> Result<MediaInfo, String> {
         if skip {
             return None;
         }
+        let (width, height) = display_size(stream);
+        // A 0×N stream is not playable. Keep looking so a later stream
+        // with real dimensions is not hidden behind it.
+        if width == 0 || height == 0 {
+            return None;
+        }
         Some((fallback_index, stream))
     });
-    let has_video = video_stream.is_some();
-
+    let stream_duration_secs = video_stream
+        .as_ref()
+        .and_then(|(_, stream)| stream.duration.as_deref())
+        .and_then(parse_duration_secs);
     let video = video_stream.map(|(fallback_index, stream)| {
-        let mut width = stream.width.unwrap_or(0);
-        let mut height = stream.height.unwrap_or(0);
-        if rotation_swaps_axes(stream) {
-            std::mem::swap(&mut width, &mut height);
-        }
+        let (width, height) = display_size(stream);
         VideoStreamInfo {
             width,
             height,
@@ -177,17 +182,14 @@ fn parse_probe_json(bytes: &[u8]) -> Result<MediaInfo, String> {
             stream_index: stream.index.unwrap_or(fallback_index as u32),
         }
     });
+    let has_video = video.is_some();
 
     let format_duration_secs = parsed
         .format
         .as_ref()
         .and_then(|f| f.duration.as_deref())
         .and_then(parse_duration_secs);
-    let duration_secs = format_duration_secs.or_else(|| {
-        video_stream
-            .and_then(|(_, s)| s.duration.as_deref())
-            .and_then(parse_duration_secs)
-    });
+    let duration_secs = format_duration_secs.or(stream_duration_secs);
     let duration = duration_secs.map(|secs| Millis((secs * 1000.0).round() as i64));
 
     Ok(MediaInfo {
@@ -203,6 +205,15 @@ fn parse_probe_json(bytes: &[u8]) -> Result<MediaInfo, String> {
 fn parse_duration_secs(raw: &str) -> Option<f64> {
     let secs: f64 = raw.parse().ok()?;
     (secs.is_finite() && secs >= 0.0).then_some(secs)
+}
+
+fn display_size(stream: &FfprobeStream) -> (u32, u32) {
+    let mut width = stream.width.unwrap_or(0);
+    let mut height = stream.height.unwrap_or(0);
+    if rotation_swaps_axes(stream) {
+        std::mem::swap(&mut width, &mut height);
+    }
+    (width, height)
 }
 
 /// True when display width/height must swap: rotation modulo 180 is 90.
@@ -276,7 +287,7 @@ mod tests {
         let json = br#"{
             "streams": [
                 {"codec_type": "audio"},
-                {"codec_type": "video", "disposition": {"attached_pic": 0}}
+                {"codec_type": "video", "width": 64, "height": 48, "disposition": {"attached_pic": 0}}
             ],
             "format": {"duration": "1.0"}
         }"#;
@@ -287,11 +298,37 @@ mod tests {
     #[test]
     fn video_stream_without_disposition_counts_as_video() {
         let json = br#"{
-            "streams": [{"codec_type": "video"}],
+            "streams": [{"codec_type": "video", "width": 64, "height": 48}],
             "format": {}
         }"#;
         let info = parse_probe_json(json).expect("should parse");
         assert!(info.has_video);
+    }
+
+    #[test]
+    fn zero_dimension_video_stream_is_not_playable_video() {
+        let json = br#"{
+            "streams": [{"codec_type": "video", "width": 0, "height": 480}],
+            "format": {"duration": "1.0"}
+        }"#;
+        let info = parse_probe_json(json).expect("should parse");
+        assert!(!info.has_video);
+        assert!(info.video.is_none());
+    }
+
+    #[test]
+    fn zero_dimension_stream_does_not_hide_a_later_video_stream() {
+        let json = br#"{
+            "streams": [
+                {"codec_type": "video", "index": 0, "width": 0, "height": 480},
+                {"codec_type": "video", "index": 2, "width": 64, "height": 48}
+            ],
+            "format": {}
+        }"#;
+        let info = parse_probe_json(json).expect("should parse");
+        let video = info.video.expect("later stream");
+        assert_eq!(video.stream_index, 2);
+        assert_eq!((video.width, video.height), (64, 48));
     }
 
     #[test]
@@ -382,7 +419,7 @@ mod tests {
     #[test]
     fn malformed_frame_rate_falls_back_to_25_fps() {
         let json = br#"{
-            "streams": [{"codec_type": "video", "r_frame_rate": "not-a-rate"}],
+            "streams": [{"codec_type": "video", "width": 64, "height": 48, "r_frame_rate": "not-a-rate"}],
             "format": {"duration": "1.0"}
         }"#;
         let info = parse_probe_json(json).expect("should parse");
@@ -392,7 +429,7 @@ mod tests {
     #[test]
     fn missing_frame_rate_falls_back_to_25_fps() {
         let json = br#"{
-            "streams": [{"codec_type": "video"}],
+            "streams": [{"codec_type": "video", "width": 64, "height": 48}],
             "format": {"duration": "1.0"}
         }"#;
         let info = parse_probe_json(json).expect("should parse");
@@ -402,7 +439,7 @@ mod tests {
     #[test]
     fn zero_denominator_frame_rate_falls_back_to_25_fps() {
         let json = br#"{
-            "streams": [{"codec_type": "video", "r_frame_rate": "0/0"}],
+            "streams": [{"codec_type": "video", "width": 64, "height": 48, "r_frame_rate": "0/0"}],
             "format": {"duration": "1.0"}
         }"#;
         let info = parse_probe_json(json).expect("should parse");
@@ -412,7 +449,7 @@ mod tests {
     #[test]
     fn sub_one_fps_is_floored_to_1_0() {
         let json = br#"{
-            "streams": [{"codec_type": "video", "r_frame_rate": "1/2"}],
+            "streams": [{"codec_type": "video", "width": 64, "height": 48, "r_frame_rate": "1/2"}],
             "format": {"duration": "1.0"}
         }"#;
         let info = parse_probe_json(json).expect("should parse");

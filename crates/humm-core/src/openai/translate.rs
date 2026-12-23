@@ -276,14 +276,15 @@ enum TranslatorMsg {
     Stop,
 }
 
-/// Per-request timeout for every `/chat/completions` call: 60 s, Buzz's
-/// `timeout=60.0` (`translator.py:69`/`:106`). No retries — Buzz constructs
+/// Per-request timeout for every translation `/chat/completions` call: 600 s,
+/// Buzz's `TRANSLATION_TIMEOUT_SECONDS` (`translator.py`). Other OpenAI calls
+/// keep their own shorter clients. No retries — Buzz constructs
 /// its OpenAI client with `max_retries=0` (`:53`), and this worker issues
 /// requests directly via a plain `reqwest::blocking::Client` rather than
 /// `openai::client::cancelable` (which exists for the *task/queue* path's
 /// prompt-cancel guarantee, ADR-022; this worker's own thread is disposable
 /// and `Stop` is honored between requests, bounded by this same timeout).
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// A running LLM-translation worker (F-031/F-063/F-085, design spec §4.2): a
 /// dedicated `"humm-translator"` thread that drains a queue of enqueued
@@ -363,8 +364,8 @@ impl TranslatorHandle {
     /// still bounded by exactly the worst case this method has always had —
     /// the worker drains its FIFO queue in batches of at most [`BATCH_SIZE`]
     /// (10) items, each dispatched as one request bounded by
-    /// [`REQUEST_TIMEOUT`] (60 s), so completing the join can still take up
-    /// to ceil(N/10) x 60 s for N items already queued when `stop` is
+    /// [`REQUEST_TIMEOUT`] (600 s), so completing the join can still take up
+    /// to ceil(N/10) x 600 s for N items already queued when `stop` is
     /// called. What changes is *where* that wait happens: a waiter thread
     /// performs it off this calling thread, which itself only ever blocks in
     /// ~100 ms increments.

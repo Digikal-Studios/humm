@@ -23,6 +23,7 @@
 //! [`Sender`] and the thread's [`JoinHandle`], both `Send`. Play/pause are
 //! messages to that thread; dropping the handle stops and joins it.
 
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 
@@ -59,12 +60,36 @@ impl AudioOutput for CpalOutput {
         spec: StreamSpec,
         fill: FillCallback,
     ) -> Result<Box<dyn OutputStream>, AudioError> {
+        self.open_watching(
+            spec,
+            fill,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+    }
+
+    fn open_watching(
+        &self,
+        spec: StreamSpec,
+        fill: FillCallback,
+        device_fault: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<Box<dyn OutputStream>, AudioError> {
         let (cmd_tx, cmd_rx) = channel::<Cmd>();
         let (ready_tx, ready_rx) = channel::<Result<(), AudioError>>();
+        let discard_pending: DiscardFlag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let discard_for_thread = Arc::clone(&discard_pending);
 
         let handle = thread::Builder::new()
             .name("humm-audio-output".to_string())
-            .spawn(move || run_output_thread(spec, fill, cmd_rx, ready_tx))
+            .spawn(move || {
+                run_output_thread(
+                    spec,
+                    fill,
+                    cmd_rx,
+                    ready_tx,
+                    device_fault,
+                    discard_for_thread,
+                )
+            })
             .map_err(|e| AudioError::StreamBuild {
                 detail: format!("could not spawn audio output thread: {e}"),
             })?;
@@ -74,6 +99,7 @@ impl AudioOutput for CpalOutput {
             Ok(Ok(())) => Ok(Box::new(CpalStream {
                 cmd_tx,
                 handle: Some(handle),
+                discard_pending,
             })),
             Ok(Err(e)) => {
                 let _ = handle.join();
@@ -96,12 +122,17 @@ enum Cmd {
     Stop,
 }
 
+/// Set by [`CpalStream::discard_pending`] and cleared by the resample
+/// callback after it drops buffered frames from before a seek.
+type DiscardFlag = Arc<std::sync::atomic::AtomicBool>;
+
 /// The `Send` handle to a running output stream: a command channel plus the
 /// owner thread. Dropping it stops and joins the thread (which drops the
 /// underlying `!Send` `cpal::Stream`).
 struct CpalStream {
     cmd_tx: Sender<Cmd>,
     handle: Option<JoinHandle<()>>,
+    discard_pending: DiscardFlag,
 }
 
 impl OutputStream for CpalStream {
@@ -119,6 +150,12 @@ impl OutputStream for CpalStream {
             .map_err(|_| AudioError::StreamPlay {
                 detail: "audio output thread is no longer running".to_string(),
             })
+    }
+
+    fn discard_pending(&mut self) -> Result<(), AudioError> {
+        self.discard_pending
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 }
 
@@ -139,8 +176,10 @@ fn run_output_thread(
     fill: FillCallback,
     cmd_rx: Receiver<Cmd>,
     ready_tx: Sender<Result<(), AudioError>>,
+    device_fault: Arc<std::sync::atomic::AtomicBool>,
+    discard_pending: DiscardFlag,
 ) {
-    let stream = match build_stream(spec, fill) {
+    let stream = match build_stream(spec, fill, device_fault, discard_pending) {
         Ok(stream) => {
             if ready_tx.send(Ok(())).is_err() {
                 return; // opener gave up; nothing to run.
@@ -176,7 +215,12 @@ fn run_output_thread(
 /// Builds a `cpal` output stream for `spec`, choosing a direct or a resampling
 /// callback depending on what the default device supports. Must run on the
 /// owner thread (the returned stream is `!Send`).
-fn build_stream(spec: StreamSpec, fill: FillCallback) -> Result<cpal::Stream, AudioError> {
+fn build_stream(
+    spec: StreamSpec,
+    fill: FillCallback,
+    device_fault: Arc<std::sync::atomic::AtomicBool>,
+    discard_pending: DiscardFlag,
+) -> Result<cpal::Stream, AudioError> {
     let host = crate::host::system_host()?;
     let device = host
         .default_output_device()
@@ -202,7 +246,7 @@ fn build_stream(spec: StreamSpec, fill: FillCallback) -> Result<cpal::Stream, Au
         .find(|range| range.channels() == spec.channels && range.contains_rate(spec.sample_rate))
     {
         let config: StreamConfig = range.with_sample_rate(spec.sample_rate).config();
-        return build_direct(&device, config, fill);
+        return build_direct(&device, config, fill, device_fault);
     }
 
     // 2. Resample path: pick a device configuration and resample to it.
@@ -237,7 +281,16 @@ fn build_stream(spec: StreamSpec, fill: FillCallback) -> Result<cpal::Stream, Au
     let device_rate = chosen.sample_rate();
     let device_channels = chosen.channels();
     let config: StreamConfig = chosen.config();
-    build_resampled(&device, config, spec, device_rate, device_channels, fill)
+    build_resampled(
+        &device,
+        config,
+        spec,
+        device_rate,
+        device_channels,
+        fill,
+        device_fault,
+        discard_pending,
+    )
 }
 
 /// Chooses a concrete device sample rate from a supported range: a standard
@@ -255,12 +308,13 @@ fn build_direct(
     device: &cpal::Device,
     config: StreamConfig,
     mut fill: FillCallback,
+    device_fault: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<cpal::Stream, AudioError> {
     device
         .build_output_stream::<f32, _, _>(
             config,
             move |data: &mut [f32], _| fill(data),
-            |err| log::error!("audio output stream error: {err}"),
+            move |err| note_output_fault(&device_fault, &err),
             None,
         )
         .map_err(|e| AudioError::StreamBuild {
@@ -270,6 +324,7 @@ fn build_direct(
 
 /// Builds a stream whose callback resamples `fill`'s spec-rate frames up/down
 /// to the device rate (and remaps channels) inside the RT callback.
+#[allow(clippy::too_many_arguments)]
 fn build_resampled(
     device: &cpal::Device,
     config: StreamConfig,
@@ -277,6 +332,8 @@ fn build_resampled(
     device_rate: u32,
     device_channels: u16,
     fill: FillCallback,
+    device_fault: Arc<std::sync::atomic::AtomicBool>,
+    discard_pending: DiscardFlag,
 ) -> Result<cpal::Stream, AudioError> {
     let mut state = ResampleState::new(
         spec.sample_rate,
@@ -289,13 +346,20 @@ fn build_resampled(
     device
         .build_output_stream::<f32, _, _>(
             config,
-            move |data: &mut [f32], _| state.render(data),
-            |err| log::error!("audio output stream error: {err}"),
+            move |data: &mut [f32], _| {
+                state.render_with_discard(data, &discard_pending);
+            },
+            move |err| note_output_fault(&device_fault, &err),
             None,
         )
         .map_err(|e| AudioError::StreamBuild {
             detail: e.to_string(),
         })
+}
+
+fn note_output_fault(fault: &std::sync::atomic::AtomicBool, err: impl std::fmt::Display) {
+    log::error!("audio output stream error: {err}");
+    fault.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Per-stream resampling state living inside the RT callback. All buffers are
@@ -355,15 +419,38 @@ impl ResampleState {
         self.out_len_frames - self.out_pos_frames
     }
 
+    /// Drops buffered output and resets the resampler so the next [`Self::fill`]
+    /// starts at the position published by a seek.
+    fn discard_pending(&mut self) {
+        self.out_len_frames = 0;
+        self.out_pos_frames = 0;
+        self.resampler.reset();
+    }
+
     /// Fills one device buffer (`device_channels`-interleaved) from the
-    /// resampled stream, refilling from `fill` as needed.
-    fn render(&mut self, data: &mut [f32]) {
+    /// resampled stream, refilling from `fill` as needed. A seek that lands
+    /// before this call drops the leftover pre-seek chunk. A seek that lands
+    /// while a refill is reading keeps that chunk, because the fill already
+    /// read from the published seek target.
+    fn render_with_discard(
+        &mut self,
+        data: &mut [f32],
+        discard_pending: &std::sync::atomic::AtomicBool,
+    ) {
+        if discard_pending.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.discard_pending();
+        }
         let frames_wanted = data.len() / self.device_channels;
         let mut written = 0;
 
         while written < frames_wanted {
             if self.frames_available() == 0 {
                 self.refill();
+                // A seek that landed during this refill already moved the
+                // read position, so the chunk just filled is the seek target.
+                // Dropping it would skip the start of the requested audio.
+                // Clear the flag so the next callback does not discard it.
+                let _ = discard_pending.swap(false, std::sync::atomic::Ordering::Relaxed);
                 // A resampler that produced nothing (shouldn't happen with a
                 // fixed-output engine) must not spin the callback forever.
                 if self.frames_available() == 0 {
@@ -515,7 +602,7 @@ mod tests {
         for _ in 0..40 {
             for &frames in &buffer_sizes {
                 let mut data = vec![0.0f32; frames]; // 1 device channel
-                state.render(&mut data);
+                state.render_with_discard(&mut data, &std::sync::atomic::AtomicBool::new(false));
                 if data.iter().any(|&s| s.abs() > 1e-4) {
                     saw_nonsilence = true;
                 }
@@ -536,6 +623,73 @@ mod tests {
             rel_err < 0.05,
             "consumed {consumed_frames} source frames for {total_out_frames} device \
              frames at ratio {ratio}; expected ~{expected_frames} (rel err {rel_err})"
+        );
+    }
+
+    #[test]
+    fn discard_pending_drops_the_chunk_buffered_before_a_seek() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        let phase = Arc::new(AtomicUsize::new(0));
+        let phase_in_fill = Arc::clone(&phase);
+        let fill: FillCallback = Box::new(move |buf: &mut [f32]| {
+            let start = phase_in_fill.load(AtomicOrdering::Relaxed);
+            for (i, sample) in buf.iter_mut().enumerate() {
+                *sample = (start + i) as f32;
+            }
+            phase_in_fill.fetch_add(buf.len(), AtomicOrdering::Relaxed);
+        });
+        let mut state = ResampleState::new(48_000, 48_000, 1, 1, fill).expect("resampler");
+        let mut first = vec![0.0f32; 64];
+        state.render_with_discard(&mut first, &std::sync::atomic::AtomicBool::new(false));
+
+        phase.store(10_000, AtomicOrdering::Relaxed);
+        state.discard_pending();
+        let mut after = vec![0.0f32; 64];
+        state.render_with_discard(&mut after, &std::sync::atomic::AtomicBool::new(false));
+        assert!(
+            after.iter().any(|sample| *sample >= 9_000.0),
+            "seek still played the pre-seek chunk: {after:?}"
+        );
+    }
+
+    #[test]
+    fn a_seek_during_refill_does_not_drop_the_first_post_seek_chunk() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
+
+        let phase = Arc::new(AtomicUsize::new(0));
+        let discard = Arc::new(AtomicBool::new(false));
+        let phase_in_fill = Arc::clone(&phase);
+        let discard_in_fill = Arc::clone(&discard);
+        let fill: FillCallback = Box::new(move |buf: &mut [f32]| {
+            // The second fill is the one a seek races: publish the new
+            // position and the discard flag while this refill is in flight.
+            if phase_in_fill.load(AtomicOrdering::Relaxed) > 0
+                && phase_in_fill.load(AtomicOrdering::Relaxed) < 10_000
+            {
+                phase_in_fill.store(10_000, AtomicOrdering::Relaxed);
+                discard_in_fill.store(true, AtomicOrdering::Relaxed);
+            }
+            let start = phase_in_fill.load(AtomicOrdering::Relaxed);
+            for (i, sample) in buf.iter_mut().enumerate() {
+                *sample = (start + i) as f32;
+            }
+            phase_in_fill.fetch_add(buf.len(), AtomicOrdering::Relaxed);
+        });
+        let mut state = ResampleState::new(48_000, 48_000, 1, 1, fill).expect("resampler");
+        // One refill produces up to 1024 frames. Drain that chunk so the next
+        // render has to refill, which is when the simulated seek lands.
+        let mut first = vec![0.0f32; 1024];
+        state.render_with_discard(&mut first, &discard);
+        let mut second = vec![0.0f32; 64];
+        state.render_with_discard(&mut second, &discard);
+        assert!(
+            second
+                .iter()
+                .any(|sample| (10_000.0..10_200.0).contains(sample)),
+            "post-seek audio was skipped: {second:?}"
         );
     }
 }

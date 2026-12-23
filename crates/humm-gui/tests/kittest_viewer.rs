@@ -190,6 +190,7 @@ fn seg(start: i64, end: i64, text: &str, translation: &str) -> Segment {
         end: Millis(end),
         text: text.into(),
         translation: translation.into(),
+        speaker: String::new(),
     }
 }
 
@@ -1124,6 +1125,7 @@ fn resize_end_to_end_creates_new_completed_row() {
             end: row.end,
             text: row.text,
             translation: row.translation,
+            speaker: String::new(),
         })
         .collect();
     assert_eq!(

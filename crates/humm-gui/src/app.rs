@@ -218,6 +218,12 @@ pub struct HummApp {
     /// just injected at construction here since [`AudioCapture::start`]
     /// needs `&mut self`).
     recording_deps: Arc<RecordingDeps>,
+    /// Export and upload worker for the current or just-stopped live session.
+    /// Kept after Stop so a translation that finishes later can still POST.
+    live_side_effects: Option<live_session::SideEffectWorker>,
+    /// Join handle for a side-effect worker that was shut down without
+    /// blocking the UI thread.
+    live_side_effect_drain: Vec<std::thread::JoinHandle<()>>,
     /// Whether the live-recording session's engine load may use GPU
     /// (Metal/CoreML) acceleration — resolved once at startup from
     /// `HUMM_FORCE_CPU` (`Self::new`, mirroring `services::init`'s own
@@ -699,6 +705,8 @@ impl HummApp {
             speaker_deps,
             recording: None,
             recording_deps,
+            live_side_effects: None,
+            live_side_effect_drain: Vec::new(),
             use_gpu,
             app_event_tx,
             app_event_rx,
@@ -2180,6 +2188,7 @@ impl HummApp {
                         end: row.end,
                         text: row.text,
                         translation: row.translation,
+                        speaker: row.speaker,
                     })
                     .collect(),
             ),
@@ -2299,6 +2308,7 @@ impl HummApp {
                         end: row.end,
                         text: row.text,
                         translation: row.translation,
+                        speaker: row.speaker,
                     })
                     .collect(),
                 Err(err) => {
@@ -2830,10 +2840,12 @@ impl HummApp {
                             vm.pending_intent =
                                 Some(crate::recording::RecordingIntent::StopRequested);
                             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                            crate::views::wake_root_for_harvest(ctx);
                         }
                         RecordingStatus::Stopping => {
                             vm.pending_close = true;
                             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                            crate::views::wake_root_for_harvest(ctx);
                         }
                     }
                 }
@@ -2950,10 +2962,11 @@ impl HummApp {
         if !should_close {
             return;
         }
-        if let Some(vm_arc) = self.recording.take() {
+        let closing_translator = if let Some(vm_arc) = self.recording.take() {
             let mut vm = vm_arc
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let translator = vm.live_translator.take();
             let mut settings = self
                 .services
                 .settings
@@ -2973,7 +2986,55 @@ impl HummApp {
             if let Err(err) = settings.save(&self.services.settings_path) {
                 log::warn!("could not persist recording sticky prefs: {err}");
             }
+            translator
+        } else {
+            None
+        };
+        self.retire_live_translation_and_side_effects(closing_translator);
+    }
+
+    /// Cancels a live recording and waits for its thread so the last
+    /// utterances are stored and queued before export and translation shut
+    /// down. A no-op when no session is running.
+    fn stop_live_session_for_exit(&mut self) {
+        let Some(vm_arc) = self.recording.clone() else {
+            return;
+        };
+        let mut session = {
+            let mut vm = vm_arc
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            vm.session.take()
+        };
+        let Some(session) = session.as_mut() else {
+            return;
+        };
+        session.cancel.cancel();
+        if let Some(thread) = session.thread.take() {
+            let _ = thread.join();
         }
+    }
+
+    /// Stops the previous translator, then the side-effect worker, without
+    /// blocking the UI thread. The worker stays up until the translator's
+    /// in-flight callback has queued any late upload.
+    fn retire_live_translation_and_side_effects(
+        &mut self,
+        translator: Option<crate::live_translation::LiveTranslator>,
+    ) {
+        let worker = self.live_side_effects.take();
+        if translator.is_none() && worker.is_none() {
+            return;
+        }
+        let handle = std::thread::spawn(move || {
+            if let Some(translator) = translator {
+                translator.stop_and_join();
+            }
+            if let Some(worker) = worker {
+                worker.finish();
+            }
+        });
+        self.live_side_effect_drain.push(handle);
     }
 
     /// Harvests `RecordingVm::pending_intent` — the click seam Task 10 left
@@ -2998,14 +3059,37 @@ impl HummApp {
         };
         match intent {
             Some(crate::recording::RecordingIntent::StartRequested) => {
+                if self
+                    .live_side_effect_drain
+                    .iter()
+                    .any(|handle| !handle.is_finished())
+                {
+                    // Leave the intent latched until the previous uploads drain.
+                    vm_arc
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .pending_intent = Some(crate::recording::RecordingIntent::StartRequested);
+                    ctx.request_repaint();
+                    return;
+                }
                 self.start_live_session(&vm_arc, ctx);
             }
             Some(crate::recording::RecordingIntent::StopRequested) => {
-                let vm = vm_arc
+                let mut vm = vm_arc
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 if let Some(session) = &vm.session {
                     session.cancel.cancel();
+                } else {
+                    // Record then Stop before the root harvested Start: no
+                    // session exists, so finish the Stopping UI instead of
+                    // waiting for a Stopped that will never arrive.
+                    let deps = Arc::clone(&self.recording_deps);
+                    self.flush_finish_stopping(&mut vm, &deps);
+                    if vm.pending_close {
+                        vm.pending_close = false;
+                        vm.close_requested = true;
+                    }
                 }
             }
             None => {}
@@ -3029,6 +3113,21 @@ impl HummApp {
     /// genuinely do come from `recording_settings` below, since `settings.recording`
     /// already holds their current value the instant they change.
     fn start_live_session(&mut self, vm_arc: &Arc<Mutex<RecordingVm>>, ctx: &egui::Context) {
+        if self
+            .live_side_effect_drain
+            .iter()
+            .any(|handle| !handle.is_finished())
+        {
+            vm_arc
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .pending_intent = Some(crate::recording::RecordingIntent::StartRequested);
+            ctx.request_repaint();
+            return;
+        }
+        for handle in self.live_side_effect_drain.drain(..) {
+            let _ = handle.join();
+        }
         let (device_id, options, meter) = {
             let vm = vm_arc
                 .lock()
@@ -3081,16 +3180,29 @@ impl HummApp {
 
         // A new Record click tears down the previous session's translator
         // (fresh worker + applier per session, spec §7.4 lifecycle) -- only
-        // reached once the precheck above has passed.
+        // reached once the precheck above has passed. The translator is
+        // joined before the side-effect worker shuts down, so a translation
+        // that finishes during this teardown can still queue its upload.
         let old_translator = {
             let mut vm = vm_arc
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             vm.live_translator.take()
         };
-        if let Some(old) = old_translator {
-            old.stop();
+        if old_translator.is_some() || self.live_side_effects.is_some() {
+            self.retire_live_translation_and_side_effects(old_translator);
+            vm_arc
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .pending_intent = Some(crate::recording::RecordingIntent::StartRequested);
+            ctx.request_repaint();
+            return;
         }
+
+        let prefix_samples = vm_arc
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .release_meter_for_session();
 
         let recording_settings = {
             let settings = self
@@ -3150,6 +3262,11 @@ impl HummApp {
                     options.task,
                     options.language.map(|l| l.code()),
                     model.size.as_str(),
+                    if options.backend == Backend::OpenAiApi {
+                        "OpenAI Whisper API"
+                    } else {
+                        "whisper"
+                    },
                     chrono::Local::now().naive_local(),
                 ))
             });
@@ -3157,7 +3274,22 @@ impl HummApp {
             std::env::var("HUMM_UPLOAD_URL").ok().as_deref(),
             recording_settings.upload_url.as_deref(),
         );
+        let upload: Option<Arc<dyn live_session::LiveUpload>> = upload_url
+            .clone()
+            .map(|url| Arc::from(self.recording_deps.upload_factory.build(url)));
         let session_name = live_session::live_session_name(chrono::Local::now().naive_local());
+        self.live_side_effects = if export_sink.is_some() || upload.is_some() {
+            Some(live_session::SideEffectWorker::spawn(
+                export_sink.clone(),
+                upload.clone(),
+            ))
+        } else {
+            None
+        };
+        let side_effects = self
+            .live_side_effects
+            .as_ref()
+            .and_then(live_session::SideEffectWorker::sender);
 
         // F-063 live-translation wiring: build the worker (and its enqueue
         // handle) iff translation is enabled, a model is configured, and an
@@ -3176,6 +3308,7 @@ impl HummApp {
             mode,
             &recording_settings,
             export_sink.clone(),
+            side_effects.clone(),
             ctx,
         );
 
@@ -3213,8 +3346,12 @@ impl HummApp {
             session_name,
             export_sink,
             upload_url,
+            upload,
+            side_effects,
+            side_effect_worker: None,
             meter,
             translation_enqueue,
+            prefix_samples,
             api_config,
         };
 
@@ -3223,6 +3360,7 @@ impl HummApp {
             request,
             session_tx,
             session_rx,
+            ctx.clone(),
         );
         let mut vm = vm_arc
             .lock()
@@ -3260,6 +3398,7 @@ impl HummApp {
         mode: RecordingMode,
         recording_settings: &humm_core::settings::RecordingSettings,
         export_sink: Option<Arc<ExportSink>>,
+        side_effects: Option<std::sync::mpsc::Sender<live_session::SideEffect>>,
         ctx: &egui::Context,
     ) -> (
         Option<crate::live_translation::TranslationEnqueue>,
@@ -3325,6 +3464,7 @@ impl HummApp {
         let store = Arc::clone(&self.services.store);
         let (panel_tx, panel_rx) = mpsc::channel::<String>();
         let repaint_ctx = ctx.clone();
+        let replace_upload = mode == RecordingMode::AppendAndCorrect;
         let on_result: Box<dyn FnMut(String, Option<i64>) + Send> =
             Box::new(move |raw: String, id: Option<i64>| {
                 // Runs on the translator worker thread. Only channel sends /
@@ -3339,6 +3479,12 @@ impl HummApp {
                     && let Err(err) = store.update_segment_translation(row_id, &raw)
                 {
                     log::warn!("live translation: store write failed for segment {row_id}: {err}");
+                }
+                if let Some(tx) = &side_effects {
+                    let _ = tx.send(live_session::SideEffect::Translation {
+                        text: raw.clone(),
+                        replace: replace_upload,
+                    });
                 }
                 let _ = panel_tx.send(panel);
                 repaint_ctx.request_repaint();
@@ -4261,6 +4407,7 @@ fn smoke_viewer_segments() -> Vec<Segment> {
                 end: humm_core::domain::Millis(start + 29_000),
                 text: format!("smoke segment {i}"),
                 translation: String::new(),
+                speaker: String::new(),
             }
         })
         .collect()
@@ -4418,6 +4565,18 @@ impl eframe::App for HummApp {
             service.stop();
         }
         self.folder_watch_snapshot = None;
+        self.stop_live_session_for_exit();
+        let translator = self.recording.as_ref().and_then(|vm_arc| {
+            vm_arc
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .live_translator
+                .take()
+        });
+        self.retire_live_translation_and_side_effects(translator);
+        for handle in self.live_side_effect_drain.drain(..) {
+            let _ = handle.join();
+        }
         if let Some(queue) = self.queue.take() {
             match Arc::try_unwrap(queue) {
                 Ok(queue) => shutdown_queue(queue),
@@ -4929,6 +5088,83 @@ mod crash_recovery_tests {
         assert!(
             vm.session.is_none(),
             "the (now-consumed) session handle must be cleared either way"
+        );
+    }
+
+    struct SlowUpload {
+        delay: Duration,
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl LiveUpload for SlowUpload {
+        fn clear(&self) {}
+        fn transcript(&self, text: &str, _replace: bool) {
+            std::thread::sleep(self.delay);
+            self.seen
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(text.to_string());
+        }
+        fn translation(&self, text: &str, replace: bool) {
+            self.transcript(text, replace);
+        }
+    }
+
+    #[test]
+    fn quit_while_recording_stops_the_session_and_finishes_the_last_upload() {
+        let mut app = test_app();
+        app.open_recording_window_for_test();
+        let vm_arc = app
+            .recording_vm_for_test()
+            .expect("the window is open, so a VM exists");
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let worker = live_session::SideEffectWorker::spawn(
+            None,
+            Some(Arc::new(SlowUpload {
+                delay: Duration::from_secs(6),
+                seen: Arc::clone(&seen),
+            })),
+        );
+        let side_tx = worker.sender().expect("worker sender");
+        app.live_side_effects = Some(worker);
+
+        let cancel = CancelToken::new();
+        let session_cancel = cancel.clone();
+        let (msg_tx, rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            while !session_cancel.is_canceled() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            side_tx
+                .send(live_session::SideEffect::Transcript {
+                    filtered: "last words".into(),
+                    display: "last words".into(),
+                    replace: false,
+                    merged: false,
+                })
+                .expect("session queues the last upload after cancel");
+            let _ = msg_tx.send(SessionMessage::Stopped { measurement: None });
+        });
+
+        {
+            let mut vm = vm_arc
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            vm.status = RecordingStatus::Recording;
+            vm.session = Some(ActiveSession {
+                cancel,
+                rx,
+                thread: Some(thread),
+            });
+        }
+
+        eframe::App::on_exit(&mut app);
+
+        assert_eq!(
+            *seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+            vec!["last words".to_string()],
+            "quit must stop the live session and wait for the last upload"
         );
     }
 }

@@ -32,6 +32,32 @@ impl TextKey {
             TextKey::Translation => &segment.translation,
         }
     }
+
+    /// The selected field, prefixed with the segment speaker the way Buzz
+    /// `write_output` does for every export, including translation
+    /// (`file_transcriber.py` `segment_content`).
+    fn spoken(self, segment: &Segment) -> String {
+        with_speaker(&segment.speaker, self.select(segment))
+    }
+}
+
+/// Prefixes `text` with `speaker` the way Buzz does when rendering the text
+/// view and when writing an export (`file_transcriber.py` `segment_content`).
+/// An empty speaker leaves the text unchanged. Text that already starts with
+/// `"{speaker}:"` is left alone so a label baked into the text by humm's own
+/// diarizer is not written twice.
+pub fn with_speaker(speaker: &str, text: &str) -> String {
+    let speaker = speaker.trim();
+    let text = text.trim();
+    if speaker.is_empty() {
+        return text.to_string();
+    }
+    let prefix = format!("{speaker}:");
+    if text.starts_with(&prefix) {
+        text.to_string()
+    } else {
+        format!("{speaker}: {text}")
+    }
 }
 
 /// Formats a millisecond timestamp as `HH:MM:SS<sep>mmm`.
@@ -72,7 +98,7 @@ pub fn write_txt(
         {
             w.write_all(b"\n\n")?;
         }
-        write!(w, "{} ", key.select(segment).trim())?;
+        write!(w, "{} ", key.spoken(segment))?;
         previous_end = Some(segment.end);
     }
     Ok(())
@@ -102,7 +128,7 @@ pub fn write_srt(segments: &[Segment], key: TextKey, w: &mut impl Write) -> std:
             to_timestamp(segment.start, ','),
             to_timestamp(segment.end, ',')
         )?;
-        writeln!(w, "{}", subtitle_cue_text(key.select(segment)))?;
+        writeln!(w, "{}", subtitle_cue_text(&key.spoken(segment)))?;
         writeln!(w)?;
     }
     Ok(())
@@ -123,7 +149,7 @@ pub fn write_vtt(segments: &[Segment], key: TextKey, w: &mut impl Write) -> std:
             to_timestamp(segment.start, '.'),
             to_timestamp(segment.end, '.')
         )?;
-        writeln!(w, "{}", subtitle_cue_text(key.select(segment)))?;
+        writeln!(w, "{}", subtitle_cue_text(&key.spoken(segment)))?;
         writeln!(w)?;
     }
     Ok(())
@@ -321,12 +347,14 @@ mod tests {
                 end: Millis(299),
                 text: "Bien".into(),
                 translation: String::new(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(299),
                 end: Millis(329),
                 text: "venue dans".into(),
                 translation: String::new(),
+                speaker: String::new(),
             },
         ]
     }
@@ -359,6 +387,33 @@ mod tests {
     }
 
     #[test]
+    fn translation_export_prefixes_the_speaker() {
+        let segments = vec![Segment {
+            start: Millis(0),
+            end: Millis(1000),
+            text: "hello".into(),
+            translation: "hola".into(),
+            speaker: "Alice".into(),
+        }];
+        let mut txt = Vec::new();
+        write_txt(
+            &segments,
+            TextKey::Translation,
+            DEFAULT_PARAGRAPH_SPLIT,
+            &mut txt,
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8(txt).unwrap(), "Alice: hola ");
+
+        let mut srt = Vec::new();
+        write_srt(&segments, TextKey::Translation, &mut srt).unwrap();
+        assert_eq!(
+            String::from_utf8(srt).unwrap(),
+            "1\n00:00:00,000 --> 00:00:01,000\nAlice: hola\n\n"
+        );
+    }
+
+    #[test]
     fn txt_paragraph_split_inserted_when_gap_meets_threshold() {
         let segments = vec![
             Segment {
@@ -366,12 +421,14 @@ mod tests {
                 end: Millis(1000),
                 text: "a".into(),
                 translation: String::new(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(3000),
                 end: Millis(4000),
                 text: "b".into(),
                 translation: String::new(),
+                speaker: String::new(),
             },
         ];
         let mut buf = Vec::new();
@@ -387,12 +444,14 @@ mod tests {
                 end: Millis(1000),
                 text: "a".into(),
                 translation: String::new(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(2999),
                 end: Millis(4000),
                 text: "b".into(),
                 translation: String::new(),
+                speaker: String::new(),
             },
         ];
         let mut buf = Vec::new();
@@ -408,12 +467,14 @@ mod tests {
                 end: Millis(299),
                 text: "Bien".into(),
                 translation: "Wel".into(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(299),
                 end: Millis(329),
                 text: "venue dans".into(),
                 translation: "come in".into(),
+                speaker: String::new(),
             },
         ];
         let mut buf = Vec::new();
@@ -448,6 +509,7 @@ mod tests {
             end: Millis(100),
             text: " hi \n\n there ".into(),
             translation: String::new(),
+            speaker: String::new(),
         }];
 
         let mut srt = Vec::new();
@@ -465,6 +527,7 @@ mod tests {
             end: Millis(100),
             text: " hi ".into(),
             translation: String::new(),
+            speaker: String::new(),
         }];
 
         let mut srt = Vec::new();
@@ -681,30 +744,35 @@ mod tests {
                 end: Millis(1000),
                 text: "Hello world".into(),
                 translation: "Salut monde".into(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(1200),
                 end: Millis(2000),
                 text: "second segment".into(),
                 translation: "deuxième segment".into(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(5000),
                 end: Millis(6000),
                 text: "third\nmultiline segment".into(),
                 translation: "troisième\nmultiligne".into(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(6100),
                 end: Millis(7000),
                 text: "  padded text  ".into(),
                 translation: "  texte rembourré  ".into(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(7000),
                 end: Millis(8000),
                 text: "final segment".into(),
                 translation: "segment final".into(),
+                speaker: String::new(),
             },
         ]
     }

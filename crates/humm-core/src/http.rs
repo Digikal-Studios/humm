@@ -42,6 +42,12 @@ fn mozilla_roots() -> Vec<reqwest::Certificate> {
         .collect()
 }
 
+/// An async client builder with ring TLS and Mozilla roots only.
+pub fn async_client_builder() -> reqwest::ClientBuilder {
+    install_tls();
+    reqwest::Client::builder().tls_certs_only(mozilla_roots())
+}
+
 /// A blocking client builder with ring TLS and Mozilla roots only.
 pub fn blocking_client_builder() -> reqwest::blocking::ClientBuilder {
     install_tls();

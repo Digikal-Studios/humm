@@ -387,11 +387,8 @@ fn drop_creates_a_task_and_moves_the_source_to_the_mirrored_output_dir() {
     assert_eq!(row.status, Status::Completed);
 
     // Source moved into the mirrored output subdirectory, under its own
-    // basename (design spec §3.4's `MoveToOutput`). The store's own `file`
-    // column keeps recording the *original* input path — the disposition
-    // move is a filesystem-only side effect the pipeline never reflects
-    // back into the row (Buzz has no such column to update either), so this
-    // is a filesystem assertion, not a store one.
+    // basename (design spec §3.4's `MoveToOutput`). The store records that
+    // path, matching Buzz assigning `file_path` before export.
     let moved = output_dir.join("sub").join("clip.wav");
     assert!(
         moved.is_file(),
@@ -402,6 +399,7 @@ fn drop_creates_a_task_and_moves_the_source_to_the_mirrored_output_dir() {
         !sub.join("clip.wav").exists(),
         "the source must no longer exist at its original path"
     );
+    assert_eq!(row.file.as_deref(), Some(moved.as_path()));
 
     // The mirrored export directory has at least the requested .txt export
     // (plus the moved source above) — existence only, not content: the

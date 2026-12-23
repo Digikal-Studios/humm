@@ -29,6 +29,7 @@ fn synthetic_segments(count: usize) -> Vec<Segment> {
             end,
             text,
             translation: String::new(),
+            speaker: String::new(),
         });
         // Every 50th segment gets a paragraph-sized gap (>= DEFAULT_PARAGRAPH_SPLIT);
         // the rest get a small, non-paragraph gap.

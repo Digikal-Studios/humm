@@ -28,7 +28,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 directories = "6"
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider", "json", "multipart"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider", "json", "multipart", "stream"] }
+tokio = { version = "1.55", features = ["rt-multi-thread", "time", "net"] }
 # Direct so humm-core can install the ring provider that reqwest 0.13
 # `rustls-no-provider` requires. default-features stay off so aws-lc is not
 # pulled in.
@@ -67,6 +68,7 @@ fluent = "0.17"
 unic-langid = { version = "0.9", features = ["macros"] }
 open = "5"
 regex = "1"
+unicode-normalization = "0.1"
 egui_kittest = { version = "0.38", features = ["eframe"] }
 notify = "9"
 ab_glyph = "0.2"

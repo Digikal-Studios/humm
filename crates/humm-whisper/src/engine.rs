@@ -281,6 +281,7 @@ impl WhisperEngine {
     /// its implementation is a no-op `Ok(())` too).
     pub fn begin_live_session(&mut self) -> Result<(), EngineError> {
         self.live_state.clear();
+        log::info!("live whisper decode: greedy best_of=2, no_timestamps");
         Ok(())
     }
 
@@ -360,6 +361,7 @@ impl WhisperEngine {
                 detail: format!("failed to create whisper state: {e}"),
             })?;
 
+        let decode = format!("{params:?}");
         let run = state.full(params, samples);
 
         // Same convention as `transcribe`: cancellation makes whisper abort
@@ -371,6 +373,15 @@ impl WhisperEngine {
         run.map_err(|e| EngineError::Inference {
             detail: e.to_string(),
         })?;
+
+        let token_timestamps = live_token_timestamps_returned(state);
+        let greedy = decode.contains("WHISPER_SAMPLING_GREEDY") || decode.contains("strategy: 0");
+        let beam = decode.contains("beam_size: 5");
+        let no_timestamps = decode.contains("no_timestamps: true");
+        let token_timestamps_param = decode.contains("token_timestamps: true");
+        log::info!(
+            "live whisper decode settings: greedy={greedy} beam={beam} no_timestamps={no_timestamps} token_timestamps_param={token_timestamps_param}; token timestamps returned={token_timestamps}"
+        );
 
         let segment_texts: Vec<Cow<'_, str>> = state
             .as_iter()
@@ -559,6 +570,7 @@ impl Bridge<'_> {
             end: self.remap.remap(centiseconds_to_millis(data.end_timestamp)),
             text,
             translation: String::new(),
+            speaker: String::new(),
         });
     }
 }
@@ -688,12 +700,10 @@ fn build_live_params(
     prompt: &str,
     threads: u32,
 ) -> FullParams<'static, 'static> {
-    // Same beam-search default as file mode (Buzz's whisper-server passes no
-    // sampling flags either, so it also inherits whisper.cpp's default).
-    let mut params = FullParams::new(SamplingStrategy::BeamSearch {
-        beam_size: 5,
-        patience: -1.0,
-    });
+    // whisper-server 1.8.3 defaults to greedy with best_of 2 (`beam_size`
+    // -1). Buzz's live command passes no sampling flags, so the server
+    // keeps that default (`recording_transcriber.py` 550–562).
+    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 2 });
 
     params.set_n_threads(threads as c_int);
     params.set_n_max_text_ctx(8); // Buzz: --max-context 8 (live only; file mode uses 0)
@@ -720,8 +730,10 @@ fn build_live_params(
     params.set_suppress_nst(true); // Buzz: --suppress-nst
     params.set_entropy_thold(2.8); // Buzz: --entropy-thold 2.8
 
-    // Buzz: --no-timestamps. Live mode has no word-timestamps concept at all
-    // (see `LiveOptions`), so this is unconditional, not options-driven.
+    // Buzz: --no-timestamps. That sets whisper.cpp's `no_timestamps`, which
+    // also turns token timestamps off. Live mode has no word-timestamps
+    // concept (see `LiveOptions`), so this is unconditional.
+    params.set_no_timestamps(true);
     params.set_token_timestamps(false);
 
     // No console output; live mode has no progress/segment callbacks at all
@@ -839,6 +851,9 @@ fn vad_filter(
             detail: format!("VAD model load failed: {e}"),
         })?;
 
+    // whisper.cpp does not poll the cancel token inside this call. The
+    // click is not finished until `segments_from_samples` returns.
+    log::debug!("VAD running; cancel is observed when this call returns");
     let segments = vad
         .segments_from_samples(WhisperVadParams::default(), samples)
         .map_err(|e| EngineError::Inference {
@@ -877,6 +892,19 @@ fn centiseconds_f32_to_sample(cs: f32) -> usize {
 
 /// Reconstructs per-word (or per-character) segments from each finished
 /// segment's token data and emits them to `sink` — the word-level-timings path
+/// True when any live token came back with a timestamp. whisper.cpp leaves
+/// `t0` and `t1` negative when token timestamps were not produced.
+fn live_token_timestamps_returned(state: &whisper_rs::WhisperState) -> bool {
+    state.as_iter().any(|segment| {
+        (0..segment.n_tokens()).any(|index| {
+            segment.get_token(index).is_some_and(|token| {
+                let data = token.token_data();
+                data.t0 >= 0 && data.t1 >= 0
+            })
+        })
+    })
+}
+
 /// (`buzz/transcriber/whisper_cpp.py:240-319`), delegating the grouping to
 /// [`group_words`]. Token times (raw, on the VAD-filtered timeline under VAD)
 /// are remapped to the original timeline via `remap` before grouping.
@@ -1135,6 +1163,27 @@ mod tests {
         assert!(
             debug.contains("token_timestamps: false"),
             "live params never request word timestamps: {debug}"
+        );
+    }
+
+    #[test]
+    fn live_params_use_greedy_best_of_2_and_no_timestamps() {
+        let debug = format!("{:?}", build_live_params(&live_options(), "", 4));
+        assert!(
+            debug.contains("strategy: 0") || debug.contains("WHISPER_SAMPLING_GREEDY"),
+            "live params should use greedy sampling: {debug}"
+        );
+        assert!(
+            debug.contains("best_of: 2"),
+            "live params should use best_of 2: {debug}"
+        );
+        assert!(
+            debug.contains("no_timestamps: true"),
+            "live params should set --no-timestamps: {debug}"
+        );
+        assert!(
+            !debug.contains("beam_size: 5"),
+            "live params should not use beam search: {debug}"
         );
     }
 

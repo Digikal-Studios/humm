@@ -242,7 +242,7 @@ fn cell_display(row: &SegmentRow, col: EditCol) -> String {
     match col {
         EditCol::Start => to_timestamp(row.start, '.'),
         EditCol::End => to_timestamp(row.end, '.'),
-        EditCol::Text => row.text.clone(),
+        EditCol::Text => humm_core::export::with_speaker(&row.speaker, &row.text),
         EditCol::Translation => row.translation.clone(),
     }
 }

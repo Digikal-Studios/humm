@@ -26,6 +26,7 @@ const SELECT_TASK_COLUMNS: &str = "id, status, source, file, url, progress, erro
 /// The `humm_meta` key marking a completed [`SqliteStore::import_buzz_db`]
 /// run.
 const BUZZ_IMPORT_DONE_KEY: &str = "buzz_import_done";
+const BUZZ_SPEAKER_REPAIR_KEY: &str = "buzz_speaker_repair_done";
 
 /// Outcome of [`SqliteStore::import_buzz_db`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +50,17 @@ pub struct BuzzImportOutcome {
 /// [`SqliteStore::model_display_columns`] returns — display-only, see that
 /// method's doc comment.
 pub type ModelDisplayColumns = (Option<String>, Option<String>);
+
+/// Buzz's `model_type` column value for a persisted model spec.
+fn model_type_column(model: &ModelSpec) -> &'static str {
+    if model.hf_repo.is_some() {
+        "Hugging Face"
+    } else if model.backend == Backend::OpenAiApi {
+        "OpenAI Whisper API"
+    } else {
+        "Whisper.cpp"
+    }
+}
 
 /// A row from the `transcription` table: a task's metadata, not its
 /// segments (see [`SqliteStore::get_segments`]).
@@ -102,6 +114,9 @@ pub struct SegmentRow {
     pub text: String,
     /// Translated text (English); empty unless translation was requested.
     pub translation: String,
+    /// Speaker label from Buzz (or a later repair). Empty for humm's own
+    /// transcripts, which bake `Speaker N:` into [`Self::text`].
+    pub speaker: String,
 }
 
 /// The raw, unparsed column values behind a [`TaskRow`] — an intermediate
@@ -243,6 +258,56 @@ fn parse_loose_bool(value: &Value) -> bool {
 /// otherwise be parsed as `file:` URI query-string syntax; real Buzz paths
 /// (`user_data_dir("Buzz")/Buzz.sqlite`) never contain them in practice, so a
 /// full RFC 3986 encoder would be overkill here.
+fn buzz_column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool, StoreError> {
+    let sql = format!("PRAGMA buzz.table_info({table})");
+    let mut stmt = conn.prepare(&sql).map_err(query_error)?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(query_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(query_error)?;
+    Ok(names.iter().any(|name| name == column))
+}
+
+fn repair_speakers_attached(conn: &mut Connection) -> Result<usize, StoreError> {
+    let tx = conn.transaction().map_err(query_error)?;
+    let updated = if buzz_column_exists(&tx, "transcription_segment", "speaker")? {
+        tx.execute(
+            "UPDATE transcription_segment AS h
+             SET speaker = (
+                 SELECT COALESCE(b.speaker, '')
+                 FROM buzz.transcription_segment AS b
+                 WHERE b.transcription_id = h.transcription_id
+                   AND b.start_time = h.start_time
+                   AND b.end_time = h.end_time
+                   AND b.text = h.text
+                   AND COALESCE(b.speaker, '') != ''
+                 LIMIT 1
+             )
+             WHERE COALESCE(h.speaker, '') = ''
+               AND EXISTS (
+                 SELECT 1 FROM buzz.transcription_segment AS b
+                 WHERE b.transcription_id = h.transcription_id
+                   AND b.start_time = h.start_time
+                   AND b.end_time = h.end_time
+                   AND b.text = h.text
+                   AND COALESCE(b.speaker, '') != ''
+               )",
+            [],
+        )
+        .map_err(query_error)?
+    } else {
+        0
+    };
+    tx.execute(
+        "INSERT INTO humm_meta (key, value) VALUES (?1, ?2)",
+        params![BUZZ_SPEAKER_REPAIR_KEY, now_iso()],
+    )
+    .map_err(query_error)?;
+    tx.commit().map_err(query_error)?;
+    Ok(updated)
+}
+
 fn buzz_attach_uri(path: &Path) -> String {
     let raw = path.to_string_lossy();
     if raw.contains('%') || raw.contains('?') || raw.contains('#') {
@@ -537,10 +602,15 @@ impl SqliteStore {
             // histories; not worth a batching scheme for this one-time,
             // one-user import.
             let placeholders = vec!["?"; new_ids.len()].join(", ");
+            let speaker_expr = if buzz_column_exists(&tx, "transcription_segment", "speaker")? {
+                "COALESCE(speaker, '')"
+            } else {
+                "''"
+            };
             let sql = format!(
                 "INSERT INTO transcription_segment \
-                 (end_time, start_time, text, translation, transcription_id) \
-                 SELECT end_time, start_time, text, translation, transcription_id \
+                 (end_time, start_time, text, translation, transcription_id, speaker) \
+                 SELECT end_time, start_time, text, translation, transcription_id, {speaker_expr} \
                  FROM buzz.transcription_segment \
                  WHERE transcription_id IN ({placeholders}) \
                  ORDER BY id"
@@ -562,6 +632,38 @@ impl SqliteStore {
             tasks,
             segments,
         })
+    }
+
+    /// Fills empty `speaker` values on rows already imported before the
+    /// column existed. Matches Buzz by transcription id, start, end, and
+    /// exact text, and skips a row whose text no longer matches (the user
+    /// edited it) or whose speaker is already set. Runs once. If `buzz_db`
+    /// is missing, returns 0 and leaves the marker unset so a later restore
+    /// can still repair.
+    pub fn repair_imported_speakers(&self, buzz_db: &Path) -> Result<usize, StoreError> {
+        if !buzz_db.is_file() {
+            return Ok(0);
+        }
+        let mut conn = self.lock();
+        let already: Option<String> = conn
+            .query_row(
+                "SELECT value FROM humm_meta WHERE key = ?1",
+                params![BUZZ_SPEAKER_REPAIR_KEY],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(query_error)?;
+        if already.is_some() {
+            return Ok(0);
+        }
+        conn.execute(
+            "ATTACH DATABASE ?1 AS buzz",
+            params![buzz_attach_uri(buzz_db)],
+        )
+        .map_err(query_error)?;
+        let outcome = repair_speakers_attached(&mut conn);
+        let _ = conn.execute("DETACH DATABASE buzz", []);
+        outcome
     }
 
     /// Fetches one task's row by id; `Ok(None)` if it doesn't exist.
@@ -626,7 +728,8 @@ impl SqliteStore {
         let conn = self.lock();
         let mut stmt = conn
             .prepare(
-                "SELECT start_time, end_time, text, translation FROM transcription_segment \
+                "SELECT start_time, end_time, text, translation, COALESCE(speaker, '') \
+                 FROM transcription_segment \
                  WHERE transcription_id = ?1 ORDER BY id ASC",
             )
             .map_err(query_error)?;
@@ -637,6 +740,7 @@ impl SqliteStore {
                     end: Millis(row.get(1)?),
                     text: row.get(2)?,
                     translation: row.get(3)?,
+                    speaker: row.get(4)?,
                 })
             })
             .map_err(query_error)?;
@@ -985,7 +1089,7 @@ impl SqliteStore {
         let conn = self.lock();
         let mut stmt = conn
             .prepare(
-                "SELECT id, start_time, end_time, text, translation \
+                "SELECT id, start_time, end_time, text, translation, COALESCE(speaker, '') \
                  FROM transcription_segment WHERE transcription_id = ?1 ORDER BY id ASC",
             )
             .map_err(query_error)?;
@@ -997,6 +1101,7 @@ impl SqliteStore {
                     end: Millis(row.get(2)?),
                     text: row.get(3)?,
                     translation: row.get(4)?,
+                    speaker: row.get(5)?,
                 })
             })
             .map_err(query_error)?;
@@ -1072,9 +1177,16 @@ impl SqliteStore {
         for seg in segs {
             tx.execute(
                 "INSERT INTO transcription_segment \
-                 (start_time, end_time, text, translation, transcription_id) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![seg.start.0, seg.end.0, seg.text, "", id.to_string()],
+                 (start_time, end_time, text, translation, transcription_id, speaker) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    seg.start.0,
+                    seg.end.0,
+                    seg.text,
+                    "",
+                    id.to_string(),
+                    seg.speaker
+                ],
             )
             .map_err(query_error)?;
         }
@@ -1157,9 +1269,16 @@ impl SqliteStore {
         for seg in segs {
             tx.execute(
                 "INSERT INTO transcription_segment \
-                 (start_time, end_time, text, translation, transcription_id) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![seg.start.0, seg.end.0, seg.text, "", id.to_string()],
+                 (start_time, end_time, text, translation, transcription_id, speaker) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    seg.start.0,
+                    seg.end.0,
+                    seg.text,
+                    "",
+                    id.to_string(),
+                    seg.speaker
+                ],
             )
             .map_err(query_error)?;
         }
@@ -1265,11 +1384,7 @@ impl SqliteStore {
             detail: format!("serializing live session options for {id}: {err}"),
         })?;
         let language = options.language.map(|lang| lang.code().to_string());
-        let model_type = if options.model.hf_repo.is_some() {
-            "Hugging Face"
-        } else {
-            "Whisper.cpp"
-        };
+        let model_type = model_type_column(&options.model);
 
         let conn = self.lock();
         conn.execute(
@@ -1411,11 +1526,7 @@ impl TaskStore for SqliteStore {
             Input::Path(path) => (Some(path.display().to_string()), None),
             Input::Url(url) => (None, Some(url.to_string())),
         };
-        let model_type = if spec.options.model.hf_repo.is_some() {
-            "Hugging Face"
-        } else {
-            "Whisper.cpp"
-        };
+        let model_type = model_type_column(&spec.options.model);
         let language = spec.options.language.map(|lang| lang.code().to_string());
         let output_folder = spec
             .output
@@ -1542,14 +1653,15 @@ impl TaskStore for SqliteStore {
         for segment in segments {
             tx.execute(
                 "INSERT INTO transcription_segment \
-                 (start_time, end_time, text, translation, transcription_id) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                 (start_time, end_time, text, translation, transcription_id, speaker) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     segment.start.0,
                     segment.end.0,
                     segment.text,
                     segment.translation,
                     id.to_string(),
+                    segment.speaker,
                 ],
             )
             .map_err(query_error)?;
@@ -1600,9 +1712,15 @@ impl TaskStore for SqliteStore {
             // segment itself carries.
             tx.execute(
                 "INSERT INTO transcription_segment \
-                 (start_time, end_time, text, translation, transcription_id) \
-                 VALUES (?1, ?2, ?3, '', ?4)",
-                params![segment.start.0, segment.end.0, segment.text, id.to_string()],
+                 (start_time, end_time, text, translation, transcription_id, speaker) \
+                 VALUES (?1, ?2, ?3, '', ?4, ?5)",
+                params![
+                    segment.start.0,
+                    segment.end.0,
+                    segment.text,
+                    id.to_string(),
+                    segment.speaker
+                ],
             )
             .map_err(query_error)?;
         }
@@ -1941,12 +2059,14 @@ mod tests {
                 end: Millis(1000),
                 text: "hello".to_string(),
                 translation: String::new(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(1000),
                 end: Millis(2000),
                 text: "world".to_string(),
                 translation: String::new(),
+                speaker: String::new(),
             },
         ];
         store.mark_completed(&id, &segments).expect("completed");
@@ -1977,6 +2097,7 @@ mod tests {
                 end: Millis(1000),
                 text: "uno".to_string(),
                 translation: "one".to_string(),
+                speaker: "Alice".to_string(),
             },
             Segment {
                 start: Millis(1000),
@@ -1986,6 +2107,7 @@ mod tests {
                 // this must round-trip as empty, not be conflated with the
                 // translated row above.
                 translation: String::new(),
+                speaker: String::new(),
             },
         ];
         store.mark_completed(&id, &segments).expect("completed");
@@ -2012,6 +2134,7 @@ mod tests {
                     end: Millis(100),
                     text: "late".into(),
                     translation: String::new(),
+                    speaker: String::new(),
                 }],
             )
             .expect("a late completion after delete must not fail the foreign key");
@@ -2038,6 +2161,7 @@ mod tests {
                     end: Millis(100),
                     text: "late".into(),
                     translation: String::new(),
+                    speaker: String::new(),
                 }],
             )
             .expect("late completion");
@@ -2064,12 +2188,14 @@ mod tests {
                 // skipped rows regardless of what the segment itself holds
                 // (`transcription_service.py:62-73`).
                 translation: "one".to_string(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(1000),
                 end: Millis(2000),
                 text: "dos".to_string(),
                 translation: String::new(),
+                speaker: String::new(),
             },
         ];
         store.mark_skipped(&id, &segments).expect("skipped");
@@ -2280,12 +2406,14 @@ mod tests {
                         end: Millis(1000),
                         text: "uno".to_string(),
                         translation: "one".to_string(),
+                        speaker: String::new(),
                     },
                     Segment {
                         start: Millis(1000),
                         end: Millis(2000),
                         text: "dos".to_string(),
                         translation: String::new(),
+                        speaker: String::new(),
                     },
                 ],
             )
@@ -2331,6 +2459,7 @@ mod tests {
                     end: Millis(500),
                     text: "from the url".into(),
                     translation: "nope".into(),
+                    speaker: String::new(),
                 }],
             )
             .expect("complete");
@@ -2701,6 +2830,7 @@ mod tests {
             end: Millis(1000),
             text: "hi".to_string(),
             translation: String::new(),
+            speaker: String::new(),
         }];
         store.mark_completed(&a, &segments).expect("complete a");
         store.mark_completed(&b, &segments).expect("complete b");
@@ -2929,7 +3059,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
 
         let (file, last_export_folder): (Option<String>, Option<String>) = conn
             .query_row(
@@ -2940,6 +3070,74 @@ mod tests {
             .expect("row intact after migration");
         assert_eq!(file.as_deref(), Some("/audio.wav"));
         assert_eq!(last_export_folder, None);
+    }
+
+    #[test]
+    fn migration_retries_when_a_column_was_added_before_the_version_bump() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("humm.sqlite");
+        {
+            let conn = Connection::open(&db_path).expect("open");
+            conn.execute_batch(
+                "CREATE TABLE transcription (
+                    id TEXT PRIMARY KEY, error_message TEXT, export_formats TEXT, file TEXT,
+                    output_folder TEXT, progress DOUBLE PRECISION DEFAULT 0.0, language TEXT,
+                    model_type TEXT, source TEXT, status TEXT, task TEXT, time_ended TIMESTAMP,
+                    time_queued TIMESTAMP NOT NULL, time_started TIMESTAMP, url TEXT,
+                    whisper_model_size TEXT, hugging_face_model_id TEXT,
+                    word_level_timings BOOLEAN DEFAULT FALSE, extract_speech BOOLEAN DEFAULT FALSE,
+                    name TEXT, notes TEXT, options_json TEXT, kind TEXT NOT NULL DEFAULT 'file',
+                    last_export_folder TEXT
+                );
+                CREATE TABLE transcription_segment (
+                    id INTEGER PRIMARY KEY, end_time INT DEFAULT 0, start_time INT DEFAULT 0,
+                    text TEXT NOT NULL, translation TEXT DEFAULT '', transcription_id TEXT
+                );
+                CREATE TABLE humm_meta (key TEXT PRIMARY KEY, value TEXT);
+                PRAGMA user_version = 1;",
+            )
+            .expect("partial v1");
+        }
+        let store = SqliteStore::open(&db_path).expect("retry migration");
+        let conn = store.lock();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("version");
+        assert_eq!(version, 3);
+        let speaker: String = conn
+            .query_row(
+                "SELECT speaker FROM transcription_segment LIMIT 0",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .expect("speaker column exists")
+            .unwrap_or_default();
+        assert_eq!(speaker, "");
+    }
+
+    #[test]
+    fn replace_segments_keeps_the_speaker_carried_on_the_segment() {
+        let store = SqliteStore::open_in_memory().expect("store");
+        let id = TranscriptionId::new();
+        store
+            .create_task(&id, &sample_task_spec(), Source::FileImport)
+            .expect("create");
+        store
+            .replace_segments(
+                id,
+                &[Segment {
+                    start: Millis(0),
+                    end: Millis(1000),
+                    text: "Hello".into(),
+                    translation: String::new(),
+                    speaker: "Ada".into(),
+                }],
+            )
+            .expect("replace");
+        let rows = store.get_segment_rows(id).expect("rows");
+        assert_eq!(rows[0].speaker, "Ada");
+        assert_eq!(rows[0].text, "Hello");
     }
 
     #[test]
@@ -2968,7 +3166,7 @@ mod tests {
             err,
             StoreError::SchemaTooNew {
                 found: 99,
-                supported: 2,
+                supported: 3,
                 ..
             }
         ));
@@ -2987,18 +3185,21 @@ mod tests {
                 end: Millis(1000),
                 text: "a".to_string(),
                 translation: "ta".to_string(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(1000),
                 end: Millis(2000),
                 text: "b".to_string(),
                 translation: "tb".to_string(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(2000),
                 end: Millis(3000),
                 text: "c".to_string(),
                 translation: "tc".to_string(),
+                speaker: String::new(),
             },
         ];
         store.mark_completed(&id, &segments).expect("complete");
@@ -3028,12 +3229,14 @@ mod tests {
                 end: Millis(1000),
                 text: "a".to_string(),
                 translation: "ta".to_string(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(1000),
                 end: Millis(2000),
                 text: "b".to_string(),
                 translation: "tb".to_string(),
+                speaker: String::new(),
             },
         ];
         store.mark_completed(&id, &segments).expect("complete");
@@ -3079,6 +3282,7 @@ mod tests {
             end: Millis(1000),
             text: "a".to_string(),
             translation: "ta".to_string(),
+            speaker: String::new(),
         }];
         store.mark_completed(&id, &original).expect("complete");
         let old_ids: Vec<i64> = store
@@ -3107,6 +3311,7 @@ mod tests {
                     end: Millis(1000),
                     text: "decoy".to_string(),
                     translation: String::new(),
+                    speaker: String::new(),
                 }],
             )
             .expect("complete decoy");
@@ -3117,12 +3322,14 @@ mod tests {
                 end: Millis(500),
                 text: "x".to_string(),
                 translation: "should-drop".to_string(),
+                speaker: String::new(),
             },
             Segment {
                 start: Millis(500),
                 end: Millis(900),
                 text: "y".to_string(),
                 translation: "should-drop-2".to_string(),
+                speaker: String::new(),
             },
         ];
         store.replace_segments(id, &replacement).expect("replace");
@@ -3162,6 +3369,7 @@ mod tests {
                     end: Millis(1000),
                     text: "hi".to_string(),
                     translation: String::new(),
+                    speaker: String::new(),
                 }],
             )
             .expect("complete");
@@ -3204,6 +3412,7 @@ mod tests {
             end: Millis(500),
             text: "one".to_string(),
             translation: "should-drop".to_string(),
+            speaker: String::new(),
         }];
         store
             .mark_replaced_completed(id, &segments)

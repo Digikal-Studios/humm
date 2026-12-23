@@ -107,7 +107,7 @@ pub struct LiveTranslator {
     /// The forwarder thread, kept only so it is not joined at construction;
     /// it is **never** joined (detached teardown — see the module doc), so a
     /// window close never blocks the UI thread.
-    _thread: JoinHandle<()>,
+    _thread: Option<JoinHandle<()>>,
 }
 
 impl LiveTranslator {
@@ -146,7 +146,7 @@ impl LiveTranslator {
                     // is never leaked even if `stop` is somehow never called.
                     Ok(ForwarderMsg::Stop) | Err(_) => {
                         if let Some(control) = control.take() {
-                            control.stop();
+                            control.stop_and_join();
                         }
                         break;
                     }
@@ -156,7 +156,7 @@ impl LiveTranslator {
         LiveTranslator {
             tx,
             panel_rx,
-            _thread: thread,
+            _thread: Some(thread),
         }
     }
 
@@ -198,6 +198,17 @@ impl LiveTranslator {
     /// ignored.
     pub fn stop(&self) {
         let _ = self.tx.send(ForwarderMsg::Stop);
+    }
+
+    /// Stops the translator and waits until its worker has finished the
+    /// result callback that may still be running. Call this off the UI
+    /// thread: an in-flight translation can take as long as the request
+    /// timeout.
+    pub fn stop_and_join(mut self) {
+        let _ = self.tx.send(ForwarderMsg::Stop);
+        if let Some(handle) = self._thread.take() {
+            let _ = handle.join();
+        }
     }
 }
 

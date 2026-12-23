@@ -756,6 +756,9 @@ fn task_label(task: TaskKind) -> String {
 fn model_text_from_spec(model: &ModelSpec) -> String {
     match &model.hf_repo {
         Some(repo) => format!("Hugging Face ({repo})"),
+        None if model.backend == humm_core::domain::Backend::OpenAiApi => {
+            "OpenAI Whisper API".to_string()
+        }
         None => format!("Whisper.cpp ({})", model.size.as_str()),
     }
 }
@@ -898,6 +901,20 @@ mod tests {
         assert_eq!(row.model_text, "Whisper.cpp (small)");
         assert_eq!(row.task_text, "Translate to English");
         assert_eq!(row.display_name, "clip.wav");
+    }
+
+    #[test]
+    fn load_labels_an_openai_api_task_as_the_api_model() {
+        let store = SqliteStore::open_in_memory().expect("open");
+        let id = TranscriptionId::new();
+        let mut spec = sample_spec(Input::Path(PathBuf::from("/tmp/clip.wav")));
+        spec.options.model.backend = Backend::OpenAiApi;
+        store
+            .create_task(&id, &spec, Source::FileImport)
+            .expect("create");
+
+        let vm = TasksVm::load(&store);
+        assert_eq!(vm.sorted_rows()[0].model_text, "OpenAI Whisper API");
     }
 
     #[test]

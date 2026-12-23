@@ -977,6 +977,7 @@ impl ViewerVm {
                 end: row.end,
                 text: row.text.clone(),
                 translation: row.translation.clone(),
+                speaker: row.speaker.clone(),
             })
             .collect()
     }
@@ -998,7 +999,12 @@ impl ViewerVm {
                 let rows: Vec<(String, String)> = self
                     .rows
                     .iter()
-                    .map(|row| (row.text.clone(), row.translation.clone()))
+                    .map(|row| {
+                        (
+                            humm_core::export::with_speaker(&row.speaker, &row.text),
+                            row.translation.clone(),
+                        )
+                    })
                     .collect();
                 SearchResults::Rows(search_rows(&rows, self.has_translations, &query))
             }
@@ -2019,6 +2025,7 @@ mod tests {
             end: Millis(end),
             text: text.into(),
             translation: translation.into(),
+            speaker: String::new(),
         }
     }
 
@@ -2120,6 +2127,7 @@ mod tests {
                     end: Millis(500),
                     text: "resized".into(),
                     translation: String::new(),
+                    speaker: String::new(),
                 }],
             )
             .expect("replace");
@@ -2166,6 +2174,7 @@ mod tests {
                     end: Millis(500),
                     text: "resized".into(),
                     translation: String::new(),
+                    speaker: String::new(),
                 }],
             )
             .expect("replace");
@@ -2232,6 +2241,42 @@ mod tests {
 
         vm.set_mode(ViewMode::Timestamps);
         assert_eq!(vm.text_body, "");
+    }
+
+    #[test]
+    fn translation_mode_and_export_keep_an_imported_speaker() {
+        let store = Arc::new(SqliteStore::open_in_memory().expect("store"));
+        let id = seed(
+            &store,
+            "/tmp/a.wav",
+            &[Segment {
+                start: Millis(0),
+                end: Millis(1000),
+                text: "hello".into(),
+                translation: "hola".into(),
+                speaker: "Alice".into(),
+            }],
+        );
+        let deps = deps(Arc::clone(&store));
+        let mut vm = ViewerVm::open(id, &deps, &Settings::default()).expect("open");
+
+        vm.set_mode(ViewMode::Text);
+        assert_eq!(vm.text_body, "Alice: hello");
+
+        vm.set_mode(ViewMode::Translation);
+        assert_eq!(vm.text_body, "Alice: hola");
+
+        let exported = vm.segments();
+        assert_eq!(exported[0].speaker, "Alice");
+        let mut buf = Vec::new();
+        humm_core::export::write_txt(
+            &exported,
+            humm_core::export::TextKey::Translation,
+            humm_core::export::DEFAULT_PARAGRAPH_SPLIT,
+            &mut buf,
+        )
+        .expect("write translation");
+        assert_eq!(String::from_utf8(buf).unwrap(), "Alice: hola ");
     }
 
     #[test]
@@ -2565,6 +2610,7 @@ mod tests {
             end: Millis(end),
             text: text.into(),
             translation: String::new(),
+            speaker: String::new(),
         }
     }
 
@@ -3232,18 +3278,21 @@ mod tests {
                         end: Millis(500),
                         text: "one".into(),
                         translation: String::new(),
+                        speaker: String::new(),
                     },
                     Segment {
                         start: Millis(500),
                         end: Millis(1000),
                         text: "two".into(),
                         translation: String::new(),
+                        speaker: String::new(),
                     },
                     Segment {
                         start: Millis(1000),
                         end: Millis(1500),
                         text: "three".into(),
                         translation: String::new(),
+                        speaker: String::new(),
                     },
                 ],
             )

@@ -374,6 +374,7 @@ mod tests {
             TaskKind::Translate,
             None,
             "small",
+            "whisper",
             fixed_now(),
             Arc::new(RealSleeper),
         )
@@ -390,6 +391,7 @@ mod tests {
             TaskKind::Translate,
             None,
             "small",
+            "whisper",
             fixed_now(),
             Arc::new(RealSleeper),
         )

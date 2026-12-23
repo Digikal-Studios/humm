@@ -172,6 +172,7 @@ impl SpeechIsolator for DemucsIsolator {
             .arg(scratch.path())
             .arg("--filename")
             .arg("{stem}.{ext}")
+            .arg("--")
             .arg(input)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

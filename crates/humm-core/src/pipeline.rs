@@ -26,6 +26,11 @@ pub struct JobOutcome {
     pub segments: Vec<Segment>,
     /// Paths written, one per requested output format, in format order.
     pub written: Vec<PathBuf>,
+    /// Path the transcription should keep. A folder-watch move sets this to
+    /// the numbered destination so playback and later exports follow the
+    /// file (Buzz assigns `file_path` before `write_output`). Delete and a
+    /// failed move leave the original path.
+    pub input_path: PathBuf,
 }
 
 /// Engine-side tuning knobs that aren't part of [`crate::domain::TranscriptionOptions`]
@@ -127,9 +132,9 @@ impl SegmentSink for TeeSink<'_> {
 ///   (that's the file about to be decoded — a missing/no-audio *derived*
 ///   file is exactly as fatal as a missing/no-audio original one);
 /// - `decoder.decode` reads `audio_input`;
-/// - `output_file_path` and [`apply_source_disposition`] both use `job.input`
-///   (export names and folder-watch disposition must never see a temp
-///   isolated/denoised path).
+/// - `output_file_path` uses the path left by folder-watch disposition, which
+///   itself starts from `job.input` (never a temp isolated/denoised path).
+///   A successful move is that path; delete leaves `job.input`.
 ///
 /// `language_override` is F-114's detected language, if any;
 /// `language_override.or(job.options.language)` is the *effective* language
@@ -166,6 +171,37 @@ pub fn run_file_job(
     cancel: &CancelToken,
     llm: Option<&dyn LlmEndpointSource>,
     diarizer: Option<&dyn crate::diarize::Diarizer>,
+) -> Result<JobOutcome, CoreError> {
+    run_file_job_with_relocation(
+        job,
+        audio_input,
+        language_override,
+        tuning,
+        decoder,
+        prober,
+        engine,
+        observer,
+        cancel,
+        llm,
+        diarizer,
+        &mut None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_file_job_with_relocation(
+    job: &JobSpec,
+    audio_input: &Path,
+    language_override: Option<Language>,
+    tuning: &EngineTuning,
+    decoder: &dyn AudioDecoder,
+    prober: &dyn MediaProber,
+    engine: &mut dyn TranscriptionEngine,
+    observer: &mut dyn SegmentSink,
+    cancel: &CancelToken,
+    llm: Option<&dyn LlmEndpointSource>,
+    diarizer: Option<&dyn crate::diarize::Diarizer>,
+    relocated: &mut Option<PathBuf>,
 ) -> Result<JobOutcome, CoreError> {
     // `audio_input`, not `job.input`: the decode target may be an isolated/
     // denoised derivative (M8 pre-transcription chain) — see this fn's doc
@@ -350,6 +386,23 @@ pub fn run_file_job(
             })?;
     }
 
+    // F-030: folder-watch source disposition runs before export, where Buzz
+    // runs it (`file_transcriber.py` moves the source, assigns `file_path`,
+    // then `write_output`). `None` (not a folder-watch job) is a no-op.
+    // A failure is logged and swallowed: the transcription already succeeded.
+    let input_path = match job.output.source_disposition {
+        Some(disposition) => {
+            apply_source_disposition(disposition, &job.input, job.output.directory.as_deref())
+        }
+        None => job.input.clone(),
+    };
+    // Record a successful move before export. A later cancel or export
+    // failure must still leave the row pointing at the file that exists.
+    // Delete keeps the original path, so it does not set this.
+    if input_path != job.input {
+        *relocated = Some(input_path.clone());
+    }
+
     let now = chrono::Local::now().naive_local();
     let mut written = Vec::with_capacity(job.output.formats.len());
     for format in &job.output.formats {
@@ -357,12 +410,12 @@ pub fn run_file_job(
             return Err(CoreError::Canceled);
         }
 
-        // `job.input`, not `audio_input`: export names/DB identity must
-        // never see an isolated/denoised temp path (this fn's doc comment).
-        // `language` (not `job.options.language`) so a detected language
-        // reaches the `{{ language }}` token too.
+        // The post-disposition path, not `audio_input`: export names must
+        // never see an isolated/denoised temp path. `language` (not
+        // `job.options.language`) so a detected language reaches the
+        // `{{ language }}` token too.
         let path = output_file_path(
-            &job.input,
+            &input_path,
             job.options.task,
             language,
             job.options.model.size,
@@ -401,24 +454,15 @@ pub fn run_file_job(
         written.push(path);
     }
 
-    // F-030: folder-watch source disposition, run in the same place Buzz runs
-    // it — immediately after every requested export has been written, before
-    // returning (`_handle_folder_watch`, `file_transcriber.py:72-73`). `None`
-    // (the common case: this job did not come from folder watch) is a no-op.
-    // Every failure here is logged and swallowed, never propagated: the
-    // transcription itself already succeeded (ADR-018 spirit).
-    if let Some(disposition) = job.output.source_disposition {
-        // `job.input` (the folder-watch source the user pointed at), never
-        // `audio_input` (a temp isolated/denoised derivative).
-        apply_source_disposition(disposition, &job.input, job.output.directory.as_deref());
-    }
-
-    Ok(JobOutcome { segments, written })
+    Ok(JobOutcome {
+        segments,
+        written,
+        input_path,
+    })
 }
 
-/// Executes one folder-watch source disposition (F-030, design spec §3.4)
-/// after every requested export has been written — the same placement Buzz
-/// uses (`_handle_folder_watch`, `file_transcriber.py:155-170`).
+/// Executes one folder-watch source disposition (F-030) before export, the
+/// placement Buzz uses (`_handle_folder_watch`, `file_transcriber.py`).
 ///
 /// `export_dir` is `job.output.directory`, the same directory the export loop
 /// just resolved every written path against; when it's `None` (exports write
@@ -438,16 +482,15 @@ pub fn run_file_job(
 ///
 /// Every failure — a missing/permission-denied delete, a failed move (and its
 /// copy+delete fallback) — is logged via `log::warn!` and swallowed. This
-/// never fails the job: the transcription succeeded and every requested
-/// export is already on disk by the time this runs, so losing the source
-/// file afterward is a disposition failure, not a job failure (ADR-018
-/// spirit, the same non-fatal treatment [`crate::queue`] gives a store-write
-/// failure after a completed run).
+/// never fails the job: the transcription already succeeded, and this
+/// disposition runs before export, so a source-file failure here is not a
+/// job failure (ADR-018 spirit, the same non-fatal treatment [`crate::queue`]
+/// gives a store-write failure after a completed run).
 fn apply_source_disposition(
     disposition: SourceDisposition,
     input: &Path,
     export_dir: Option<&Path>,
-) {
+) -> PathBuf {
     match disposition {
         SourceDisposition::Delete => {
             if let Err(err) = std::fs::remove_file(input) {
@@ -457,6 +500,9 @@ fn apply_source_disposition(
                     input.display()
                 );
             }
+            // Delete does not rewrite the stored path (Buzz returns before
+            // assigning `file_path`).
+            input.to_path_buf()
         }
         SourceDisposition::MoveToOutput => {
             let Some(file_name) = input.file_name() else {
@@ -464,7 +510,7 @@ fn apply_source_disposition(
                     "folder-watch: move skipped, {} has no file name",
                     input.display()
                 );
-                return;
+                return input.to_path_buf();
             };
             let dir = export_dir.map(Path::to_path_buf).unwrap_or_else(|| {
                 input
@@ -487,7 +533,7 @@ fn apply_source_disposition(
                     "folder-watch: move skipped, source and destination are the same path ({})",
                     dest.display()
                 );
-                return;
+                return input.to_path_buf();
             }
 
             // Recorders reuse names like "Recording.m4a". Number the new
@@ -501,7 +547,9 @@ fn apply_source_disposition(
                     input.display(),
                     dest.display()
                 );
+                return input.to_path_buf();
             }
+            dest
         }
     }
 }
@@ -651,12 +699,14 @@ mod tests {
                         end: Millis(299),
                         text: " Bien ".into(),
                         translation: String::new(),
+                        speaker: String::new(),
                     });
                     sink.on_segment(Segment {
                         start: Millis(299),
                         end: Millis(329),
                         text: "venue dans".into(),
                         translation: String::new(),
+                        speaker: String::new(),
                     });
                     sink.on_progress(1.0);
                     Ok(())
@@ -1489,6 +1539,53 @@ mod tests {
     }
 
     #[test]
+    fn folder_watch_move_is_recorded_when_export_is_canceled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let input_dir = tmp.path().join("in");
+        let output_dir = tmp.path().join("out");
+        std::fs::create_dir_all(&input_dir).unwrap();
+        std::fs::create_dir_all(&output_dir).unwrap();
+        let input = input_dir.join("input.mp3");
+        touch(&input);
+
+        let formats: BTreeSet<OutputFormat> = [OutputFormat::Txt].into_iter().collect();
+        let mut job = job_with(input.clone(), formats, Some(output_dir.clone()), None);
+        job.output.source_disposition = Some(SourceDisposition::MoveToOutput);
+        job.output.file_name_template = Some("export".to_string());
+        // A directory where the export file should be, so the write fails
+        // after the source has already been moved.
+        std::fs::create_dir(output_dir.join("export.txt")).unwrap();
+
+        let decoder = FakeDecoder::new(Pcm::new(vec![0.0; 16_000]));
+        let prober = prober_with_audio();
+        let mut engine = FakeEngine {
+            behavior: EngineBehavior::EmitFixtureSegments,
+        };
+        let mut observer = NullSink;
+        let cancel = CancelToken::new();
+        let mut relocated = None;
+        let err = run_file_job_with_relocation(
+            &job,
+            &job.input,
+            None,
+            &EngineTuning::default(),
+            &decoder,
+            &prober,
+            &mut engine,
+            &mut observer,
+            &cancel,
+            None,
+            None,
+            &mut relocated,
+        )
+        .expect_err("export fails after the move");
+        assert!(matches!(err, CoreError::Export(_)));
+        let moved = output_dir.join("input.mp3");
+        assert!(moved.is_file(), "the source was already moved");
+        assert_eq!(relocated.as_deref(), Some(moved.as_path()));
+    }
+
+    #[test]
     fn folder_watch_move_numbers_a_taken_destination() {
         let tmp = tempfile::tempdir().unwrap();
         let input_dir = tmp.path().join("in");
@@ -1512,7 +1609,7 @@ mod tests {
         let mut observer = NullSink;
         let cancel = CancelToken::new();
 
-        run_file_job(
+        let outcome = run_file_job(
             &job,
             &job.input,
             None,
@@ -1528,9 +1625,17 @@ mod tests {
         .unwrap();
 
         assert_eq!(std::fs::read(&earlier).unwrap(), b"earlier");
-        assert_eq!(
-            std::fs::read(output_dir.join("Recording (1).m4a")).unwrap(),
-            b"later"
+        let numbered = output_dir.join("Recording (1).m4a");
+        assert_eq!(std::fs::read(&numbered).unwrap(), b"later");
+        assert_eq!(outcome.input_path, numbered);
+        assert!(
+            outcome.written[0]
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains("Recording (1)"),
+            "export must be named from the moved path, got {}",
+            outcome.written[0].display()
         );
     }
 

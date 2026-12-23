@@ -78,19 +78,13 @@ use humm_whisper::{LiveOptions, WhisperEngine};
 use crate::live_translation::TranslationEnqueue;
 
 /// Ring-buffer capacity for the real session's capture: a transient
-/// hand-off buffer between the RT callback and this thread's
-/// [`run_session`] drain loop, sized to comfortably hold the *largest
-/// single batch* any mode ever cuts (5.0 s @ 16 kHz — both append modes'
-/// fixed `n_batch_samples` and append-and-correct's own
-/// `RecordingSettings::MAX_TRANSCRIPTION_STEP`). This is more generous than
-/// the meter-only ring's own ~1 s sizing (`recording.rs::RING_CAPACITY`) —
-/// deliberately: `drain_ring` empties the whole ring every loop iteration,
-/// so a ring this size is never actually *needed* under normal scheduling,
-/// but sizing it to one full batch means a scheduling hiccup between two
-/// `drain_ring` calls can never itself cause a drop mid-batch. The
-/// `n_batch_samples`-scale *backlog* beyond that lives in `Chunker`'s own
-/// accumulation queue (`max_queue_size`), not in this ring.
-pub const SESSION_RING_CAPACITY: usize = 5 * humm_core::boundary::SAMPLE_RATE as usize;
+/// hand-off buffer between the RT callback and [`run_session`]'s drain
+/// thread. Sized to Buzz's `max_queue_size` of three 5 s batches (15 s at
+/// 16 kHz) so audio that arrives while a chunk is transcribing stays in
+/// the ring until the drain thread moves it into the chunker. The chunker
+/// still drops a push once its own queue is already at that 3-batch cap
+/// (`recording_transcriber.py` 70–71, 463–472).
+pub const SESSION_RING_CAPACITY: usize = 15 * humm_core::boundary::SAMPLE_RATE as usize;
 
 // -- Store seam (mirrors `AudioCapture`'s "trait over a concrete adapter") --
 
@@ -320,6 +314,8 @@ pub trait LiveUpload: Send + Sync {
     fn clear(&self);
     /// See [`UploadClient::transcript`].
     fn transcript(&self, text: &str, replace: bool);
+    /// See [`UploadClient::translation`].
+    fn translation(&self, text: &str, replace: bool);
 }
 
 impl LiveUpload for UploadClient {
@@ -330,6 +326,10 @@ impl LiveUpload for UploadClient {
     fn transcript(&self, text: &str, replace: bool) {
         UploadClient::transcript(self, text, replace);
     }
+
+    fn translation(&self, text: &str, replace: bool) {
+        UploadClient::translation(self, text, replace);
+    }
 }
 
 /// Builds a [`LiveUpload`] for one session's effective upload URL --
@@ -338,6 +338,96 @@ impl LiveUpload for UploadClient {
 pub trait UploadFactory: Send + Sync {
     /// Builds an uploader targeting `url`.
     fn build(&self, url: String) -> Box<dyn LiveUpload>;
+}
+
+/// Export writes and upload POSTs for one accepted utterance, run off the
+/// session thread so a hung upload cannot stall the microphone drain.
+pub enum SideEffect {
+    Transcript {
+        filtered: String,
+        display: String,
+        replace: bool,
+        merged: bool,
+    },
+    Translation {
+        text: String,
+        replace: bool,
+    },
+    /// Ends the worker after every earlier job. Sent by [`SideEffectWorker::finish`]
+    /// so a translation callback that still holds a sender cannot keep the
+    /// worker blocked in `recv`.
+    Shutdown,
+}
+
+/// Owns the export sink and upload client for one session and applies
+/// [`SideEffect`] jobs in order on its own thread.
+pub(crate) struct SideEffectWorker {
+    tx: Option<mpsc::Sender<SideEffect>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl SideEffectWorker {
+    pub(crate) fn spawn(
+        export: Option<Arc<ExportSink>>,
+        upload: Option<Arc<dyn LiveUpload>>,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel::<SideEffect>();
+        let handle = std::thread::Builder::new()
+            .name("humm-live-side-effects".to_string())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    match job {
+                        SideEffect::Transcript {
+                            filtered,
+                            display,
+                            replace,
+                            merged,
+                        } => {
+                            if let Some(export) = &export {
+                                if merged {
+                                    export.on_merged(&display);
+                                } else {
+                                    export.on_utterance(&filtered);
+                                }
+                            }
+                            if let Some(upload) = &upload {
+                                upload.transcript(&filtered, replace);
+                            }
+                        }
+                        SideEffect::Translation { text, replace } => {
+                            if let Some(upload) = &upload {
+                                upload.translation(&text, replace);
+                            }
+                        }
+                        SideEffect::Shutdown => break,
+                    }
+                }
+            })
+            .ok();
+        SideEffectWorker {
+            tx: Some(tx),
+            handle,
+        }
+    }
+
+    pub(crate) fn sender(&self) -> Option<mpsc::Sender<SideEffect>> {
+        self.tx.clone()
+    }
+
+    pub(crate) fn finish(self) {
+        if let Some(handle) = self.shutdown() {
+            let _ = handle.join();
+        }
+    }
+
+    /// Asks the worker to stop after the jobs already queued, and returns
+    /// its thread so the caller can join it off the UI thread.
+    pub(crate) fn shutdown(mut self) -> Option<JoinHandle<()>> {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(SideEffect::Shutdown);
+        }
+        self.handle.take()
+    }
 }
 
 /// The real [`UploadFactory`]: builds a real [`UploadClient`].
@@ -493,6 +583,17 @@ pub struct LiveSessionRequest {
     /// The effective upload URL, or `None` when upload is disabled (see
     /// [`humm_core::live::effective_upload_url`]).
     pub upload_url: Option<String>,
+    /// Shared upload client for this session, built once on the UI thread so
+    /// the translation callback can POST `kind: translation` through the
+    /// same client. `None` when upload is disabled, or when a test leaves
+    /// construction to [`Self::upload_url`].
+    pub upload: Option<Arc<dyn LiveUpload>>,
+    /// Side-effect sender shared with the translation callback. `None` when
+    /// the session thread should spawn its own worker, which is what tests do.
+    pub side_effects: Option<mpsc::Sender<SideEffect>>,
+    /// Worker owned by the session thread. `None` lets the session thread
+    /// spawn one when export or upload is enabled.
+    pub(crate) side_effect_worker: Option<SideEffectWorker>,
     /// The shared meter telemetry -- the *same* `Arc` the recording window's
     /// meter widget reads every repaint (spec §2.5).
     pub meter: Arc<MeterSnapshot>,
@@ -501,6 +602,9 @@ pub struct LiveSessionRequest {
     /// through to [`SessionApplier::with_translation_enqueue`] so the session
     /// thread enqueues each accepted utterance for translation.
     pub translation_enqueue: Option<TranslationEnqueue>,
+    /// Samples captured after Record while the previous upload drain was
+    /// still finishing. Pushed into the session ring before capture starts.
+    pub prefix_samples: Vec<f32>,
     /// The API backend's resolved config (F-061b, design spec §10), or
     /// `None` for the local whisper.cpp backend. `app.rs::start_live_session`
     /// resolves this (keyring key + `settings.openai`) **before** ever
@@ -621,6 +725,7 @@ pub fn spawn_live_session(
     request: LiveSessionRequest,
     tx: mpsc::Sender<SessionMessage>,
     rx: mpsc::Receiver<SessionMessage>,
+    ctx: egui::Context,
 ) -> ActiveSession {
     let cancel = CancelToken::new();
     let cancel_for_thread = cancel.clone();
@@ -632,6 +737,7 @@ pub fn spawn_live_session(
         // ordering" section and this function's own test module.
         let sink = move |message: SessionMessage| {
             let _ = tx.send(message);
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
         };
         run_live_session(&deps, request, &sink, &cancel_for_thread);
     });
@@ -683,6 +789,9 @@ pub struct SessionApplier<'a> {
     /// unit tests are untouched. Owned (not borrowed) — it's a cheap channel
     /// closure the UI thread hands off for the session's lifetime.
     translation_enqueue: Option<TranslationEnqueue>,
+    /// When set, export writes and upload POSTs are handed to this queue
+    /// instead of running on the session thread.
+    side_effects: Option<mpsc::Sender<SideEffect>>,
 }
 
 impl<'a> SessionApplier<'a> {
@@ -711,7 +820,16 @@ impl<'a> SessionApplier<'a> {
             export,
             upload,
             translation_enqueue: None,
+            side_effects: None,
         }
+    }
+
+    /// Hands export writes and upload POSTs to `tx` so [`Self::apply_text`]
+    /// returns without waiting on the network.
+    #[must_use]
+    pub fn with_side_effects(mut self, tx: mpsc::Sender<SideEffect>) -> Self {
+        self.side_effects = Some(tx);
+        self
     }
 
     /// Attaches a live-translation enqueue handle (F-063): every accepted
@@ -775,16 +893,27 @@ impl<'a> SessionApplier<'a> {
         };
         self.panel.apply(self.mode, &display, &self.separator);
 
-        if let Some(export) = self.export {
-            match self.mode {
-                RecordingMode::AppendAndCorrect => export.on_merged(&display),
-                RecordingMode::AppendBelow | RecordingMode::AppendAbove => {
-                    export.on_utterance(&filtered);
+        let replace = self.mode == RecordingMode::AppendAndCorrect;
+        let merged = self.mode == RecordingMode::AppendAndCorrect;
+        if let Some(tx) = &self.side_effects {
+            let _ = tx.send(SideEffect::Transcript {
+                filtered: filtered.clone(),
+                display: display.clone(),
+                replace,
+                merged,
+            });
+        } else {
+            if let Some(export) = self.export {
+                match self.mode {
+                    RecordingMode::AppendAndCorrect => export.on_merged(&display),
+                    RecordingMode::AppendBelow | RecordingMode::AppendAbove => {
+                        export.on_utterance(&filtered);
+                    }
                 }
             }
-        }
-        if let Some(upload) = self.upload {
-            upload.transcript(&filtered, self.mode == RecordingMode::AppendAndCorrect);
+            if let Some(upload) = self.upload {
+                upload.transcript(&filtered, replace);
+            }
         }
 
         TextOutcome {
@@ -927,15 +1056,44 @@ pub fn run_live_session(
     // thread and shared here via an `Arc` so the F-063 translation callback can
     // hold the same instance (see `LiveSessionRequest::export_sink`'s doc).
     let export = request.export_sink.clone();
-    let upload: Option<Box<dyn LiveUpload>> = request
-        .upload_url
-        .clone()
-        .map(|url| deps.upload_factory.build(url));
+    let upload: Option<Arc<dyn LiveUpload>> = request.upload.clone().or_else(|| {
+        request
+            .upload_url
+            .clone()
+            .map(|url| Arc::from(deps.upload_factory.build(url)))
+    });
     if let Some(upload) = &upload {
         upload.clear();
     }
+    // The UI owns the worker when it passed a sender, so a translation that
+    // finishes after Stop can still POST. Tests leave the sender empty and
+    // the session thread owns the worker for the length of the run.
+    let ui_owns_worker = request.side_effects.is_some();
+    let owned_worker = if ui_owns_worker {
+        None
+    } else {
+        request.side_effect_worker.or_else(|| {
+            if export.is_some() || upload.is_some() {
+                Some(SideEffectWorker::spawn(export.clone(), upload.clone()))
+            } else {
+                None
+            }
+        })
+    };
+    let side_effects = request
+        .side_effects
+        .or_else(|| owned_worker.as_ref().and_then(SideEffectWorker::sender));
 
-    let (producer, consumer) = rtrb::RingBuffer::<f32>::new(SESSION_RING_CAPACITY);
+    // Leave the usual session backlog free after the opening prefix. A full
+    // prefix in a ring of the same size would drop live samples until
+    // `run_session` starts draining.
+    let ring_capacity = SESSION_RING_CAPACITY.saturating_add(request.prefix_samples.len());
+    let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(ring_capacity);
+    for sample in request.prefix_samples {
+        if producer.push(sample).is_err() {
+            break;
+        }
+    }
     // `AudioCapture::start` needs `&mut self`, so this thread locks the
     // shared capture adapter for the session's lifetime (Task 10's
     // meter-only drain uses the same adapter while stopped; the two are
@@ -947,10 +1105,11 @@ pub fn run_live_session(
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        match capture.start(
+        match capture.start_guarded(
             request.device_id.as_deref(),
             producer,
             Arc::clone(&request.meter),
+            cancel,
         ) {
             Ok(handle) => handle,
             Err(err) => {
@@ -958,6 +1117,18 @@ pub fn run_live_session(
                 // -- this is still between begin_live_session() and
                 // run_session(), so end_live_session() belongs here too.
                 engine.end_live_session();
+                if let Some(id) = session_id {
+                    match deps.store.complete_live_session(id) {
+                        Ok(()) => sink(SessionMessage::TableRefresh(id)),
+                        Err(store_err) => sink(SessionMessage::StoreWriteFailed {
+                            operation: "complete_live_session".to_string(),
+                            detail: store_err.to_string(),
+                        }),
+                    }
+                }
+                if let Some(worker) = owned_worker {
+                    worker.finish();
+                }
                 sink(SessionMessage::Error(err.to_string()));
                 sink(SessionMessage::Stopped { measurement: None });
                 return;
@@ -972,9 +1143,20 @@ pub fn run_live_session(
         request.hide_unconfirmed,
         session_id,
         deps.store.as_ref(),
-        export.as_deref(),
-        upload.as_deref(),
+        if side_effects.is_some() {
+            None
+        } else {
+            export.as_deref()
+        },
+        if side_effects.is_some() {
+            None
+        } else {
+            upload.as_deref()
+        },
     );
+    if let Some(tx) = side_effects {
+        applier = applier.with_side_effects(tx);
+    }
     if let Some(enqueue) = request.translation_enqueue.take() {
         applier = applier.with_translation_enqueue(enqueue);
     }
@@ -1049,6 +1231,11 @@ pub fn run_live_session(
 
     // Tear the real capture down *before* announcing the session is over
     // (the ordering invariant this function's doc comment states).
+    if let Some(detail) = capture_handle.device_error() {
+        sink(SessionMessage::Error(format!(
+            "audio capture stopped: {detail}"
+        )));
+    }
     capture_handle.stop();
 
     if let Some(id) = session_id {
@@ -1060,7 +1247,13 @@ pub fn run_live_session(
             }),
         }
     }
+    // Drop the session's sender, then announce Stopped before any join.
+    // The UI owns the worker when translation may still complete after Stop.
+    applier.borrow_mut().side_effects = None;
     sink(SessionMessage::Stopped { measurement });
+    if let Some(worker) = owned_worker {
+        worker.finish();
+    }
 }
 
 #[cfg(test)]
@@ -1197,6 +1390,51 @@ mod tests {
         // The panel, in contrast, shows the merged output (distinct from
         // the raw text whenever a real overlap was found).
         assert_ne!(out2.panel.as_deref(), Some("brown fox jumps over"));
+    }
+
+    struct SlowUpload {
+        started: Arc<StdMutex<bool>>,
+    }
+    impl LiveUpload for SlowUpload {
+        fn clear(&self) {}
+        fn transcript(&self, _text: &str, _replace: bool) {
+            *self.started.lock().unwrap() = true;
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        fn translation(&self, _text: &str, _replace: bool) {}
+    }
+
+    #[test]
+    fn apply_text_returns_before_a_slow_upload_finishes() {
+        let store = FakeStore::default();
+        let sid = TranscriptionId::new();
+        let started = Arc::new(StdMutex::new(false));
+        let upload = SlowUpload {
+            started: Arc::clone(&started),
+        };
+        let worker = SideEffectWorker::spawn(None, Some(Arc::new(upload)));
+        let mut applier = SessionApplier::new(
+            RecordingMode::AppendBelow,
+            "\n\n".to_string(),
+            true,
+            Some(sid),
+            &store,
+            None,
+            None,
+        )
+        .with_side_effects(worker.sender().expect("worker sender"));
+
+        let began = std::time::Instant::now();
+        let outcome = applier.apply_text("hello there", Millis(0), Millis(500));
+        let elapsed = began.elapsed();
+        assert!(outcome.panel.is_some());
+        assert!(
+            elapsed < std::time::Duration::from_millis(100),
+            "apply_text waited on the upload: {elapsed:?}"
+        );
+        drop(applier);
+        worker.finish();
+        assert!(*started.lock().unwrap());
     }
 
     #[test]
@@ -1701,8 +1939,12 @@ mod tests {
             session_name: "Live recording <test>".to_string(),
             export_sink: None,
             upload_url: None,
+            upload: None,
+            side_effects: None,
+            side_effect_worker: None,
             meter: Arc::new(MeterSnapshot::new()),
             translation_enqueue: None,
+            prefix_samples: Vec::new(),
             api_config: None,
         }
     }
@@ -1739,6 +1981,86 @@ mod tests {
             log.lock().unwrap().clone(),
             vec!["capture_stopped".to_string(), "sent:Stopped".to_string()],
             "capture_handle.stop() must complete before SessionMessage::Stopped is sent"
+        );
+    }
+
+    struct CompletingStore {
+        completed: Arc<StdMutex<Vec<TranscriptionId>>>,
+        id: TranscriptionId,
+    }
+    impl LiveStore for CompletingStore {
+        fn insert_live_session(
+            &self,
+            _name: &str,
+            _options: &TranscriptionOptions,
+        ) -> Result<TranscriptionId, StoreError> {
+            Ok(self.id)
+        }
+        fn append_live_segment(
+            &self,
+            _id: TranscriptionId,
+            _start: Millis,
+            _end: Millis,
+            _text: &str,
+        ) -> Result<i64, StoreError> {
+            Ok(1)
+        }
+        fn complete_live_session(&self, id: TranscriptionId) -> Result<(), StoreError> {
+            self.completed.lock().unwrap().push(id);
+            Ok(())
+        }
+    }
+
+    struct FailingCapture;
+    impl AudioCapture for FailingCapture {
+        fn devices(&self) -> Result<Vec<AudioDevice>, AudioError> {
+            Ok(Vec::new())
+        }
+        fn start(
+            &mut self,
+            _device_id: Option<&str>,
+            _sink: rtrb::Producer<f32>,
+            _meter: Arc<MeterSnapshot>,
+        ) -> Result<Box<dyn CaptureHandle>, AudioError> {
+            Err(AudioError::DeviceUnavailable {
+                detail: "microphone failed to open".to_string(),
+            })
+        }
+    }
+
+    #[test]
+    fn capture_open_failure_completes_the_live_row() {
+        let id = TranscriptionId::new();
+        let completed = Arc::new(StdMutex::new(Vec::new()));
+        let deps = RecordingDeps {
+            capture: std::sync::Mutex::new(Box::new(FailingCapture)),
+            store: Arc::new(CompletingStore {
+                completed: Arc::clone(&completed),
+                id,
+            }),
+            model_ensurer: Arc::new(OrderingOkEnsurer),
+            engine_factory: Arc::new(OrderingOkEngineFactory),
+            upload_factory: Arc::new(OrderingNeverCalledUploadFactory),
+            dialogs: Arc::new(crate::import::RfdFileDialogs),
+            secrets: Arc::new(humm_core::secrets::MemorySecretStore::new()),
+        };
+        let cancel = CancelToken::new();
+        let messages = Arc::new(StdMutex::new(Vec::new()));
+        let messages_for_sink = Arc::clone(&messages);
+        let sink = move |message: SessionMessage| {
+            messages_for_sink
+                .lock()
+                .unwrap()
+                .push(format!("{message:?}"));
+        };
+        run_live_session(&deps, ordering_test_request(), &sink, &cancel);
+        assert_eq!(completed.lock().unwrap().as_slice(), &[id]);
+        let messages = messages.lock().unwrap().clone();
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("TableRefresh")),
+            "{messages:?}"
         );
     }
 }

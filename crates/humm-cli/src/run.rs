@@ -352,6 +352,7 @@ fn execute(args: &AddArgs, language: Option<Language>) -> ExitCode {
         reducer: Some(reducer as Arc<dyn NoiseReducer>),
         lang_detector: Some(lang_detector as Arc<dyn LanguageDetector>),
         diarizer,
+        model_hf_base: None,
     };
 
     let handle = spawn_task_runner(deps);
@@ -426,7 +427,14 @@ fn acquire_instance_lock_or_fallback() -> (Option<InstanceGuard>, bool) {
 /// row is flipped like any other (Task 4 contract).
 fn import_buzz_history(store: &SqliteStore) {
     match store.buzz_import_done() {
-        Ok(true) => return,
+        Ok(true) => {
+            if let Some(buzz_db) = paths::buzz_sqlite_path()
+                && let Err(err) = store.repair_imported_speakers(&buzz_db)
+            {
+                log::warn!("could not repair imported speaker names: {err}");
+            }
+            return;
+        }
         Ok(false) => {}
         Err(err) => {
             log::warn!("could not check Buzz-import state (skipping import): {err}");
@@ -1446,6 +1454,7 @@ mod tests {
             end: Millis(299),
             text: "hello".to_string(),
             translation: String::new(),
+            speaker: String::new(),
         };
         assert_eq!(
             json_for(TaskEventKind::SegmentAdded(segment), ID, ""),

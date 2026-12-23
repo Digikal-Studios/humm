@@ -5,10 +5,13 @@
 //! This module owns the *thread-body* concern: draining the capture ring,
 //! driving [`crate::live::chunker::Chunker`] (which owns all the Buzz batch
 //! math -- this module never re-derives it), deciding skip-vs-transcribe,
-//! and calling the injected engine closure with the rolling prompt. It does
-//! no I/O and names no adapter: the ring consumer, the engine, and the
-//! sink are all supplied by the caller (`humm-gui`, on a thread it spawns
-//! when a recording starts).
+//! and calling the injected engine closure with the rolling prompt. A drain
+//! thread keeps moving ring samples into the chunker while the engine call
+//! is in flight, matching Buzz's callback, which appends to the
+//! transcription queue for the whole of `_transcribe`. It does no I/O and
+//! names no adapter: the ring consumer, the engine, and the sink are all
+//! supplied by the caller (`humm-gui`, on a thread it spawns when a
+//! recording starts).
 //!
 //! Two testability seams keep [`run_session`] fully exercisable with fakes,
 //! never sleeping in a test:
@@ -33,6 +36,9 @@
 //! rather than making the GUI correlate two independent arrivals. No
 //! information is lost -- documented deviation.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::boundary::{MeterSnapshot, SAMPLE_RATE};
@@ -42,6 +48,11 @@ use crate::error::EngineError;
 use crate::live::RecordingMode;
 use crate::live::chunker::Chunker;
 use crate::live::export::Sleeper;
+
+/// How often the drain thread moves capture-ring samples into the chunker
+/// while the session thread is blocked in an engine call. Short enough that
+/// a 5 s session ring cannot fill during one drain interval at 16 kHz.
+const DRAIN_POLL: Duration = Duration::from_millis(5);
 
 /// Idle/skip pacing duration -- Buzz's `time.sleep(0.5)`
 /// (`recording_transcriber.py:110,132`).
@@ -237,6 +248,66 @@ fn drain_ring(consumer: &mut rtrb::Consumer<f32>, chunker: &mut Chunker) {
     }
 }
 
+fn lock_mutex<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Moves every sample currently in the capture ring into the chunker.
+/// Lock order is always consumer, then chunker, so the session thread and
+/// the drain thread cannot deadlock.
+fn drain_shared(consumer: &Mutex<rtrb::Consumer<f32>>, chunker: &Mutex<Chunker>) {
+    let mut consumer = lock_mutex(consumer);
+    let mut chunker = lock_mutex(chunker);
+    drain_ring(&mut consumer, &mut chunker);
+}
+
+/// Keeps filling the chunker while [`run_session`] is blocked in the engine.
+/// Buzz's PortAudio callback appends to the transcription queue for the
+/// whole of `_transcribe`; dropping only happens once that queue is already
+/// at `max_queue_size` (`recording_transcriber.py` 70–71, 463–472).
+struct DrainThread {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl DrainThread {
+    fn spawn(
+        consumer: Arc<Mutex<rtrb::Consumer<f32>>>,
+        chunker: Arc<Mutex<Chunker>>,
+        cancel: CancelToken,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let handle = match thread::Builder::new()
+            .name("humm-live-drain".to_string())
+            .spawn(move || {
+                while !stop_flag.load(Ordering::Relaxed) && !cancel.is_canceled() {
+                    drain_shared(&consumer, &chunker);
+                    thread::sleep(DRAIN_POLL);
+                }
+                drain_shared(&consumer, &chunker);
+            }) {
+            Ok(handle) => Some(handle),
+            Err(err) => {
+                log::error!("could not spawn live drain thread: {err}");
+                None
+            }
+        };
+        DrainThread { stop, handle }
+    }
+}
+
+impl Drop for DrainThread {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// Buzz's `time.sleep(0.5)` idle/skip pacing, sliced into [`PACE_SLICE`]
 /// increments through the injected [`Sleeper`] so a mid-wait
 /// [`CancelToken::cancel`] is observed within one slice instead of the full
@@ -308,7 +379,7 @@ fn idle_pause(sleeper: &dyn Sleeper, cancel: &CancelToken) {
 /// out without reducing what a caller has to supply.
 #[allow(clippy::too_many_arguments)]
 pub fn run_session(
-    mut consumer: rtrb::Consumer<f32>,
+    consumer: rtrb::Consumer<f32>,
     engine: &mut EngineFn<'_>,
     meter: &MeterSnapshot,
     sink: &dyn Fn(LiveEvent),
@@ -317,7 +388,12 @@ pub fn run_session(
     clock: &dyn Clock,
     sleeper: &dyn Sleeper,
 ) {
-    let mut chunker = Chunker::new(config.mode, config.transcription_step_secs);
+    let consumer = Arc::new(Mutex::new(consumer));
+    let chunker = Arc::new(Mutex::new(Chunker::new(
+        config.mode,
+        config.transcription_step_secs,
+    )));
+    let _drain = DrainThread::spawn(Arc::clone(&consumer), Arc::clone(&chunker), cancel.clone());
     let mut prompt = config.initial_prompt.clone();
     let mut audio_secs = 0.0_f64;
     let mut engine_secs = 0.0_f64;
@@ -329,9 +405,9 @@ pub fn run_session(
     let mut consecutive_failures = 0_usize;
 
     while !cancel.is_canceled() {
-        drain_ring(&mut consumer, &mut chunker);
+        drain_shared(&consumer, &chunker);
 
-        let Some(batch) = chunker.next_batch() else {
+        let Some(batch) = lock_mutex(&chunker).next_batch() else {
             idle_pause(sleeper, cancel);
             continue;
         };
@@ -393,6 +469,8 @@ pub fn run_session(
         audio_secs,
         engine_secs,
     });
+    drop(_drain);
+    drain_shared(&consumer, &chunker);
     sink(LiveEvent::Stopped { measurement });
 }
 
@@ -1298,5 +1376,80 @@ mod tests {
         let measurement = stopped_measurement(&events.into_inner()).expect("measurement");
         assert_eq!(measurement.audio_secs, 5.0);
         assert_eq!(measurement.engine_secs, 2.5);
+    }
+
+    /// Speech that arrives while the previous chunk is still transcribing
+    /// must reach the engine. The ring here holds one 5 s batch; a second
+    /// and third batch arrive during the first engine call. Without a drain
+    /// that runs during that call, the ring overflows and those batches
+    /// never form.
+    #[test]
+    fn audio_arriving_while_a_chunk_transcribes_is_kept() {
+        let (producer, consumer) = ring(80_000);
+        let producer = Arc::new(Mutex::new(producer));
+        {
+            let mut producer = lock_mutex(&producer);
+            for _ in 0..80_000 {
+                producer.push(0.5).expect("first batch fits in the ring");
+            }
+        }
+
+        let cancel = CancelToken::new();
+        let cancel_for_engine = cancel.clone();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_engine = Arc::clone(&calls);
+        let producer_for_engine = Arc::clone(&producer);
+        let mut engine = move |_samples: &[f32], _prompt: &str| {
+            let n = calls_for_engine.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                // Pace the arrival so the drain thread can empty the ring
+                // while this call is still in flight. An instant burst
+                // would overflow the 5 s ring before the drain ran, which
+                // is the defect this test pins.
+                let producer = Arc::clone(&producer_for_engine);
+                let pusher = thread::spawn(move || {
+                    for i in 0..160_000 {
+                        // A full ring drops the sample, matching capture.
+                        let _ = lock_mutex(&producer).push(0.5);
+                        if i % 1_000 == 0 {
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                    }
+                });
+                thread::sleep(Duration::from_millis(250));
+                let _ = pusher.join();
+            }
+            if n >= 3 {
+                cancel_for_engine.cancel();
+            }
+            Ok(format!("t{n}"))
+        };
+
+        let watchdog_cancel = cancel.clone();
+        let watchdog = thread::spawn(move || {
+            thread::sleep(Duration::from_secs(3));
+            watchdog_cancel.cancel();
+        });
+
+        let meter = MeterSnapshot::new();
+        let cfg = config(RecordingMode::AppendBelow, 3.5);
+        let sink = |_event: LiveEvent| {};
+        run_session(
+            consumer,
+            &mut engine,
+            &meter,
+            &sink,
+            &cancel,
+            &cfg,
+            &RealClock,
+            &NoopSleeper,
+        );
+        let _ = watchdog.join();
+
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            3,
+            "speech spoken during the first chunk must form the next two batches"
+        );
     }
 }

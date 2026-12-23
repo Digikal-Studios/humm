@@ -1,8 +1,8 @@
 # Buzz — External Surface (Observable Contract)
 
-Source of truth: Buzz source at `/Users/jawad/RustroverProjects/buzz` (package `buzz-captions` v1.4.5, Python >=3.12,<3.13, PyQt6 6.9.1). Every claim cites the implementing file. This document defines the contract humm must honor (or deliberately deviate from, with an ADR).
+Source of truth: Buzz `main` `d09fedf38f433e9ea9c58f0cb693623e7dc0b9fd`. Every claim cites the implementing file. This document defines the contract humm must honor (or deliberately deviate from, with an ADR).
 
-Behavior target for work after this surface is Buzz `main` `298dbf003505cf945bdfd1eb8e705348b59a5b34`. This document was written against v1.4.5 `aaf98634cd354be207e00cc5aaa1bfbd9e19cf22` and has not been re-read against that main commit. The sections below still describe the v1.4.5 tree. Known gaps are in `docs/review/ledger.md`. The CI fixture pin stays on `aaf98634`.
+This document was written against v1.4.5 `aaf98634cd354be207e00cc5aaa1bfbd9e19cf22`. Later review passes re-read Buzz `main` where a behavior changed. `d09fedf` is the current behavior pin. The sections below still describe the tree they were written against unless a later pass updated that section. Known gaps are in `docs/review/ledger.md` and `docs/review/buzz-main-gaps.md`. The CI fixture pin stays on `aaf98634`.
 
 ## 1. Process model & entry points
 
