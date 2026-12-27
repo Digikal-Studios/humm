@@ -43,7 +43,8 @@ ron = "0.12"
 tray-icon = { workspace = true }
 
 # Linux tray-icon/muda create GTK menus. gtk::init must run before that, and
-# the GTK event loop must be pumped while the icon is alive.
+# the GTK event loop must be pumped while the icon is alive. gio talks to the
+# session bus to see whether a StatusNotifier host can show the icon.
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
 
