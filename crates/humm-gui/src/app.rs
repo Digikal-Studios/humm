@@ -314,6 +314,9 @@ pub struct HummApp {
     tray_quit: bool,
     /// OS tray icon, created when close/minimize to tray is enabled.
     tray: Option<crate::tray::AppTray>,
+    /// Set after a tray create attempt fails, so the GUI does not retry and
+    /// re-log on every frame. Cleared when both tray preferences are off.
+    tray_unavailable: bool,
     /// The running queue handle, `Arc`-wrapped so the folder-watch service's
     /// worker thread can share it (F-030): `humm_core::queue::QueueHandle`
     /// deliberately has no `Clone` impl (it uniquely owns the runner
@@ -742,6 +745,7 @@ impl HummApp {
             hidden_to_tray: false,
             tray_quit: false,
             tray: None,
+            tray_unavailable: false,
             smoke_windows_opened: false,
             smoke_frame_count: 0,
             smoke_viewer_opened: false,
@@ -4183,11 +4187,15 @@ impl HummApp {
             return;
         }
         let want_tray = close_to_tray || minimize_to_tray;
-        if want_tray && self.tray.is_none() {
+        if want_tray && self.tray.is_none() && !self.tray_unavailable {
             self.tray = crate::tray::AppTray::new(&tr("tray-show"), &tr("tray-quit"));
+            if self.tray.is_none() {
+                self.tray_unavailable = true;
+            }
         }
         if !want_tray {
             self.tray = None;
+            self.tray_unavailable = false;
         }
         if let Some(tray) = &self.tray {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));

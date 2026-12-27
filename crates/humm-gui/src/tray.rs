@@ -38,7 +38,7 @@ impl AppTray {
     fn build(show: &str, quit: &str) -> Option<Self> {
         #[cfg(target_os = "linux")]
         if !ensure_linux_gtk() {
-            log::warn!("system tray unavailable: GTK could not be initialized");
+            warn_tray_unavailable("GTK could not be initialized");
             return None;
         }
         let menu = Menu::new();
@@ -88,10 +88,19 @@ fn ensure_linux_gtk() -> bool {
         return true;
     }
     if gtk::is_initialized() {
-        log::warn!("system tray unavailable: GTK was initialized on another thread");
+        warn_tray_unavailable("GTK was initialized on another thread");
         return false;
     }
     gtk::init().is_ok()
+}
+
+#[cfg(target_os = "linux")]
+fn warn_tray_unavailable(reason: &str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        log::warn!("system tray unavailable: {reason}");
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -133,14 +142,8 @@ mod tests {
 
     #[test]
     fn creating_the_tray_does_not_panic() {
-        let tray = AppTray::new("Show", "Quit");
-        #[cfg(target_os = "linux")]
-        if std::env::var_os("DISPLAY").is_some() {
-            assert!(
-                tray.is_some(),
-                "Linux tray creation must succeed when a display is available"
-            );
-        }
-        let _ = tray;
+        // A display does not guarantee a tray host, and a cargo test thread
+        // may not be the GTK main thread. Returning None is a valid fallback.
+        let _tray = AppTray::new("Show", "Quit");
     }
 }
