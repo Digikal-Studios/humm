@@ -316,9 +316,8 @@ pub struct HummApp {
     tray: Option<crate::tray::AppTray>,
     /// Set after a tray create attempt fails while a host is present, so the
     /// GUI does not retry and re-log on every frame. Cleared when both tray
-    /// preferences are off. A missing Linux StatusNotifier host does not set
-    /// this: the host can appear later, and the window stays visible until it
-    /// does.
+    /// preferences are off. A missing Linux tray host does not set this: the
+    /// host can appear later, and the window stays visible until it does.
     tray_unavailable: bool,
     /// The running queue handle, `Arc`-wrapped so the folder-watch service's
     /// worker thread can share it (F-030): `humm_core::queue::QueueHandle`
@@ -4190,6 +4189,17 @@ impl HummApp {
             return;
         }
         let want_tray = close_to_tray || minimize_to_tray;
+        if !want_tray {
+            if self.hidden_to_tray {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.hidden_to_tray = false;
+            }
+            self.tray = None;
+            self.tray_unavailable = false;
+            return;
+        }
         let host_ready = crate::tray::tray_host_available();
         if self.tray.is_some() && !host_ready {
             if self.hidden_to_tray {
@@ -4200,21 +4210,21 @@ impl HummApp {
             }
             self.tray = None;
         }
-        if want_tray && self.tray.is_none() && !self.tray_unavailable {
+        if self.tray.is_none() && !self.tray_unavailable {
             if host_ready {
-                self.tray = crate::tray::AppTray::new(&tr("tray-show"), &tr("tray-quit"));
-                if self.tray.is_none() {
-                    self.tray_unavailable = true;
+                match crate::tray::AppTray::create(&tr("tray-show"), &tr("tray-quit")) {
+                    crate::tray::TrayCreate::Ready(tray) => self.tray = Some(tray),
+                    crate::tray::TrayCreate::NoHost => {
+                        // Host disappeared between the cached check and create.
+                        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+                    }
+                    crate::tray::TrayCreate::Failed => self.tray_unavailable = true,
                 }
             } else {
-                // Keep polling so a StatusNotifier host that starts later can
-                // still create the icon. Do not hide while no host is present.
+                // Keep polling so a tray host that starts later can still
+                // create the icon. Do not hide while no host is present.
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
-        }
-        if !want_tray {
-            self.tray = None;
-            self.tray_unavailable = false;
         }
         if let Some(tray) = &self.tray {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));

@@ -44,9 +44,10 @@ tray-icon = { workspace = true }
 
 # Linux tray-icon/muda create GTK menus. gtk::init must run before that, and
 # the GTK event loop must be pumped while the icon is alive. gio talks to the
-# session bus to see whether a StatusNotifier host can show the icon.
+# session bus for a StatusNotifier host; x11rb checks for an XEmbed tray.
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
+x11rb = "0.13"
 
 [dev-dependencies]
 egui_kittest = { workspace = true }

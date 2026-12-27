@@ -19,15 +19,26 @@ pub enum TrayAction {
     Quit,
 }
 
+/// Result of trying to create the tray icon.
+pub enum TrayCreate {
+    /// The icon exists and can restore or quit.
+    Ready(AppTray),
+    /// No host can show the icon yet. Retry later; do not hide the window.
+    NoHost,
+    /// Creation failed while a host was present. Do not retry every frame.
+    Failed,
+}
+
 /// Whether a tray host can show the icon and the Show/Quit menu.
 ///
-/// Buzz hides only when `QSystemTrayIcon.isSystemTrayAvailable()` is true.
-/// On Linux, `tray-icon` 0.21 reports success even when no StatusNotifier
-/// host is present, so this checks the session bus for a registered host.
+/// On Linux this is true when a StatusNotifier host is registered, or when an
+/// XEmbed tray manager owns `_NET_SYSTEM_TRAY_S*`. `tray-icon` /
+/// libappindicator falls back to a `GtkStatusIcon` on that classic tray.
+/// The result is cached briefly so the UI thread does not hit D-Bus every frame.
 pub fn tray_host_available() -> bool {
     #[cfg(target_os = "linux")]
     {
-        linux_status_notifier_host_available()
+        linux_tray_host_available(true)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -38,43 +49,57 @@ pub fn tray_host_available() -> bool {
 impl AppTray {
     /// Creates the tray icon. Returns `None` when the platform tray is unavailable.
     pub fn new(show: &str, quit: &str) -> Option<Self> {
+        match Self::create(show, quit) {
+            TrayCreate::Ready(tray) => Some(tray),
+            TrayCreate::NoHost | TrayCreate::Failed => None,
+        }
+    }
+
+    /// Creates the tray icon and reports whether a later retry can succeed.
+    pub fn create(show: &str, quit: &str) -> TrayCreate {
         // tray-icon on Linux builds a GTK menu. Without gtk::init that path
         // panics, and `.ok()` does not catch a panic.
         let built =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Self::build(show, quit)));
         match built {
-            Ok(tray) => tray,
+            Ok(created) => created,
             Err(_) => {
                 log::error!("system tray creation panicked; leaving the window visible");
-                None
+                TrayCreate::Failed
             }
         }
     }
 
-    fn build(show: &str, quit: &str) -> Option<Self> {
+    fn build(show: &str, quit: &str) -> TrayCreate {
         #[cfg(target_os = "linux")]
         {
             if !ensure_linux_gtk() {
                 warn_tray_unavailable("GTK could not be initialized");
-                return None;
+                return TrayCreate::Failed;
             }
-            if !linux_status_notifier_host_available() {
-                warn_tray_unavailable("no StatusNotifier host can show the tray icon");
-                return None;
+            if !linux_tray_host_available(false) {
+                warn_tray_unavailable("no tray host can show the tray icon");
+                return TrayCreate::NoHost;
             }
         }
         let menu = Menu::new();
         let show_item = MenuItem::new(show, true, None);
         let quit_item = MenuItem::new(quit, true, None);
-        menu.append(&show_item).ok()?;
-        menu.append(&quit_item).ok()?;
-        let icon = TrayIconBuilder::new()
+        if menu.append(&show_item).is_err() || menu.append(&quit_item).is_err() {
+            return TrayCreate::Failed;
+        }
+        let Some(icon_image) = app_icon() else {
+            return TrayCreate::Failed;
+        };
+        let Ok(icon) = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip("humm")
-            .with_icon(app_icon()?)
+            .with_icon(icon_image)
             .build()
-            .ok()?;
-        Some(Self {
+        else {
+            return TrayCreate::Failed;
+        };
+        TrayCreate::Ready(Self {
             _icon: icon,
             show_id: show_item.id().clone(),
             quit_id: quit_item.id().clone(),
@@ -125,9 +150,38 @@ fn warn_tray_unavailable(reason: &str) {
     }
 }
 
-/// StatusNotifierWatcher is the Linux host `tray-icon` / libappindicator uses.
-/// A missing watcher, or a watcher with no registered host, cannot show the
-/// icon, matching Buzz's `isSystemTrayAvailable()` hide guard.
+/// Linux restore path: a registered StatusNotifier host, or an XEmbed tray
+/// that libappindicator can dock a fallback `GtkStatusIcon` onto.
+#[cfg(target_os = "linux")]
+fn linux_tray_host_available(use_cache: bool) -> bool {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    const TTL: Duration = Duration::from_millis(500);
+    static CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+
+    if use_cache {
+        let cache = CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((checked_at, value)) = *cache
+            && checked_at.elapsed() < TTL
+        {
+            return value;
+        }
+    }
+
+    let value = linux_status_notifier_host_available() || linux_xembed_tray_available();
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *cache = Some((Instant::now(), value));
+    value
+}
+
+/// StatusNotifierWatcher is the Linux host `tray-icon` / libappindicator prefers.
+/// A missing watcher, or a watcher with no registered host, cannot show an
+/// indicator icon. XEmbed fallback is checked separately.
 #[cfg(target_os = "linux")]
 fn linux_status_notifier_host_available() -> bool {
     use gtk::gio::prelude::*;
@@ -185,6 +239,36 @@ fn variant_bool(value: &gtk::glib::Variant) -> Option<bool> {
         .or_else(|| value.as_variant().and_then(|inner| inner.get::<bool>()))
 }
 
+/// True when an XEmbed system-tray manager owns the screen selection.
+/// libappindicator docks a `GtkStatusIcon` there when no StatusNotifier host
+/// is registered, which is a restore path with a working Show/Quit menu.
+#[cfg(target_os = "linux")]
+fn linux_xembed_tray_available() -> bool {
+    use x11rb::protocol::xproto::ConnectionExt;
+
+    if std::env::var_os("DISPLAY").is_none() {
+        return false;
+    }
+    let Ok((conn, screen_num)) = x11rb::connect(None) else {
+        return false;
+    };
+    let atom_name = format!("_NET_SYSTEM_TRAY_S{screen_num}");
+    let Ok(atom_cookie) = conn.intern_atom(false, atom_name.as_bytes()) else {
+        return false;
+    };
+    let Ok(atom_reply) = atom_cookie.reply() else {
+        return false;
+    };
+    if atom_reply.atom == x11rb::NONE {
+        return false;
+    }
+    conn.get_selection_owner(atom_reply.atom)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .map(|reply| reply.owner != x11rb::NONE)
+        .unwrap_or(false)
+}
+
 #[cfg(target_os = "linux")]
 fn pump_linux_gtk() {
     if !gtk::is_initialized_main_thread() {
@@ -220,7 +304,7 @@ fn app_icon() -> Option<Icon> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppTray, tray_host_available};
+    use super::AppTray;
 
     #[test]
     fn creating_the_tray_does_not_panic() {
@@ -231,13 +315,13 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_tray_stays_unavailable_without_a_status_notifier_host() {
-        if tray_host_available() {
+    fn linux_tray_stays_unavailable_without_a_restore_path() {
+        if super::tray_host_available() {
             return;
         }
         assert!(
             AppTray::new("Show", "Quit").is_none(),
-            "Linux tray creation must fail when no StatusNotifier host can show the icon"
+            "Linux tray creation must fail when no tray host can show the icon"
         );
     }
 }
