@@ -32,9 +32,10 @@ pub enum TrayCreate {
 /// Whether a tray host can show the icon and the Show/Quit menu.
 ///
 /// On Linux this is true when a StatusNotifier host is registered, or when an
-/// XEmbed tray manager owns `_NET_SYSTEM_TRAY_S*`. `tray-icon` /
-/// libappindicator falls back to a `GtkStatusIcon` on that classic tray.
-/// The result is cached briefly so the UI thread does not hit D-Bus every frame.
+/// XEmbed tray manager owns `_NET_SYSTEM_TRAY_S*` and GTK is on the X11
+/// backend. `tray-icon` / libappindicator falls back to a `GtkStatusIcon` on
+/// that classic tray. The result is cached briefly so the UI thread does not
+/// hit D-Bus every frame.
 pub fn tray_host_available() -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -151,7 +152,7 @@ fn warn_tray_unavailable(reason: &str) {
 }
 
 /// Linux restore path: a registered StatusNotifier host, or an XEmbed tray
-/// that libappindicator can dock a fallback `GtkStatusIcon` onto.
+/// that libappindicator can dock a fallback `GtkStatusIcon` onto on X11.
 #[cfg(target_os = "linux")]
 fn linux_tray_host_available(use_cache: bool) -> bool {
     use std::sync::Mutex;
@@ -242,10 +243,15 @@ fn variant_bool(value: &gtk::glib::Variant) -> Option<bool> {
 /// True when an XEmbed system-tray manager owns the screen selection.
 /// libappindicator docks a `GtkStatusIcon` there when no StatusNotifier host
 /// is registered, which is a restore path with a working Show/Quit menu.
+/// `GtkStatusIcon` cannot embed on the Wayland GTK backend, even if
+/// `DISPLAY` is set and an XEmbed tray manager is running on XWayland.
 #[cfg(target_os = "linux")]
 fn linux_xembed_tray_available() -> bool {
     use x11rb::protocol::xproto::ConnectionExt;
 
+    if !linux_gtk_backend_is_x11() {
+        return false;
+    }
     if std::env::var_os("DISPLAY").is_none() {
         return false;
     }
@@ -266,6 +272,23 @@ fn linux_xembed_tray_available() -> bool {
         .ok()
         .and_then(|cookie| cookie.reply().ok())
         .map(|reply| reply.owner != x11rb::NONE)
+        .unwrap_or(false)
+}
+
+/// XEmbed fallback is an X11 GTK path. A Wayland GTK display cannot show
+/// the `GtkStatusIcon` restore menu.
+#[cfg(target_os = "linux")]
+fn linux_gtk_backend_is_x11() -> bool {
+    use gtk::gdk::prelude::*;
+
+    if !gtk::is_initialized() && gtk::init().is_err() {
+        return false;
+    }
+    if !gtk::is_initialized_main_thread() {
+        return false;
+    }
+    gtk::gdk::Display::default()
+        .map(|display| display.backend().is_x11())
         .unwrap_or(false)
 }
 
