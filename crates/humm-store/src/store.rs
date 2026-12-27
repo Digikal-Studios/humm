@@ -57,6 +57,8 @@ fn model_type_column(model: &ModelSpec) -> &'static str {
         "Hugging Face"
     } else if model.backend == Backend::OpenAiApi {
         "OpenAI Whisper API"
+    } else if model.backend == Backend::GigaAm {
+        "GigaAM"
     } else {
         "Whisper.cpp"
     }
@@ -211,6 +213,16 @@ fn query_error(err: rusqlite::Error) -> StoreError {
     StoreError::Query {
         detail: err.to_string(),
     }
+}
+
+/// Splits a baked `"Speaker N: text"` label written before `speaker` was stored.
+fn split_baked_speaker(text: &str) -> Option<(String, String)> {
+    let rest = text.strip_prefix("Speaker ")?;
+    let (index, spoken) = rest.split_once(": ")?;
+    if index.is_empty() || !index.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    Some((format!("Speaker {index}"), spoken.to_string()))
 }
 
 /// Buzz `is_transcription_deleted_or_canceled`: a missing row or a
@@ -744,8 +756,25 @@ impl SqliteStore {
                 })
             })
             .map_err(query_error)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(query_error)
+        let segments = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(query_error)?;
+        drop(stmt);
+        drop(conn);
+        let repaired = self.get_segment_rows(*id)?;
+        if repaired.len() == segments.len() {
+            return Ok(repaired
+                .into_iter()
+                .map(|row| Segment {
+                    start: row.start,
+                    end: row.end,
+                    text: row.text,
+                    translation: row.translation,
+                    speaker: row.speaker,
+                })
+                .collect());
+        }
+        Ok(segments)
     }
 
     /// Finds the newest (`time_ended` descending) `completed` task whose
@@ -1106,8 +1135,31 @@ impl SqliteStore {
                 })
             })
             .map_err(query_error)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(query_error)
+        let mut rows = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(query_error)?;
+        drop(stmt);
+        drop(conn);
+        self.repair_baked_speakers(&mut rows)?;
+        Ok(rows)
+    }
+
+    /// Moves a pre-structured `"Speaker N: "` prefix out of `text` into
+    /// `speaker` for rows identified before speaker labels were stored.
+    fn repair_baked_speakers(&self, rows: &mut [SegmentRow]) -> Result<(), StoreError> {
+        for row in rows.iter_mut() {
+            if !row.speaker.trim().is_empty() {
+                continue;
+            }
+            let Some((speaker, text)) = split_baked_speaker(&row.text) else {
+                continue;
+            };
+            self.update_segment_speaker(row.id, &speaker)?;
+            self.update_segment_text(row.id, &text)?;
+            row.speaker = speaker;
+            row.text = text;
+        }
+        Ok(())
     }
 
     /// Updates one segment row's `start`/`end` times in place. `seg` is a

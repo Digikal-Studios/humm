@@ -312,6 +312,8 @@ pub struct HummApp {
     hidden_to_tray: bool,
     /// Quit requested from the tray menu.
     tray_quit: bool,
+    /// OS tray icon, created when close/minimize to tray is enabled.
+    tray: Option<crate::tray::AppTray>,
     /// The running queue handle, `Arc`-wrapped so the folder-watch service's
     /// worker thread can share it (F-030): `humm_core::queue::QueueHandle`
     /// deliberately has no `Clone` impl (it uniquely owns the runner
@@ -739,6 +741,7 @@ impl HummApp {
             sleep_inhibitor: crate::sleep::SleepInhibitor::new(prevent_sleep),
             hidden_to_tray: false,
             tray_quit: false,
+            tray: None,
             smoke_windows_opened: false,
             smoke_frame_count: 0,
             smoke_viewer_opened: false,
@@ -1055,12 +1058,22 @@ impl HummApp {
             settings.file_transcriber.clone()
         };
         let custom_model_available = self.custom_model_available();
-        self.action_state.options_sheet = Some(OptionsSheet::new(
+        let mut sheet = OptionsSheet::new(
             request,
             &prefill,
             custom_model_available,
             self.services.secrets.as_ref(),
-        ));
+        );
+        sheet.state.gigaam_max_segment_seconds = self
+            .services
+            .settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .postproc
+            .gigaam
+            .max_segment_seconds
+            .clamp(10, 30);
+        self.action_state.options_sheet = Some(sheet);
     }
 
     /// Applies the options sheet's close outcome (`views::main_window::show`
@@ -1093,6 +1106,8 @@ impl HummApp {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         sticky.write_to(&mut settings.file_transcriber);
+        settings.postproc.gigaam.max_segment_seconds =
+            sticky.gigaam_max_segment_seconds.clamp(10, 30);
         if let Err(err) = settings.save(&self.services.settings_path) {
             log::warn!("could not persist file-transcriber options: {err}");
         }
@@ -2715,6 +2730,25 @@ impl HummApp {
         for source in saves {
             self.apply_speaker_save(source);
         }
+        let toggles: Vec<bool> = self
+            .speakers
+            .values()
+            .filter_map(|vm_arc| {
+                let mut vm = vm_arc
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                std::mem::take(&mut vm.save_as_new_toggled).then_some(vm.save_as_new_recording)
+            })
+            .collect();
+        for checked in toggles {
+            let mut settings = self
+                .services
+                .settings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            settings.ui.speaker_identification_save_as_new_recording = checked;
+            let _ = settings.save(&self.services.settings_path);
+        }
 
         let closing: Vec<TranscriptionId> = self
             .speakers
@@ -3393,6 +3427,14 @@ impl HummApp {
             translation_enqueue,
             prefix_samples,
             api_config,
+            gigaam_threads: self
+                .services
+                .settings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .postproc
+                .gigaam
+                .cpu_threads,
         };
 
         let session = live_session::spawn_live_session(
@@ -4140,27 +4182,44 @@ impl HummApp {
         if self.tray_quit {
             return;
         }
-        if close_to_tray && ctx.input(|input| input.viewport().close_requested()) {
+        let want_tray = close_to_tray || minimize_to_tray;
+        if want_tray && self.tray.is_none() {
+            self.tray = crate::tray::AppTray::new(&tr("tray-show"), &tr("tray-quit"));
+        }
+        if !want_tray {
+            self.tray = None;
+        }
+        if let Some(tray) = &self.tray {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            match tray.poll() {
+                Some(crate::tray::TrayAction::Show) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.hidden_to_tray = false;
+                }
+                Some(crate::tray::TrayAction::Quit) => {
+                    self.tray_quit = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                None => {}
+            }
+        }
+        if self.tray.is_some()
+            && close_to_tray
+            && ctx.input(|input| input.viewport().close_requested())
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             self.hidden_to_tray = true;
         }
-        if minimize_to_tray && ctx.input(|input| input.viewport().minimized.unwrap_or(false)) {
+        if self.tray.is_some()
+            && minimize_to_tray
+            && !self.hidden_to_tray
+            && ctx.input(|input| input.viewport().minimized.unwrap_or(false))
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             self.hidden_to_tray = true;
-        }
-        if self.hidden_to_tray {
-            egui::Window::new(tr("tray-title")).show(ctx, |ui| {
-                if ui.button(tr("tray-show")).clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    self.hidden_to_tray = false;
-                }
-                if ui.button(tr("tray-quit")).clicked() {
-                    self.tray_quit = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            });
         }
     }
 
@@ -4196,6 +4255,14 @@ impl HummApp {
         };
         let formats: Vec<_> = spec.output.formats.iter().copied().collect();
         let size = spec.options.model.size.as_str();
+        let model_type = self
+            .services
+            .store
+            .model_display_columns(&id)
+            .ok()
+            .flatten()
+            .and_then(|(model_type, _)| model_type)
+            .unwrap_or_else(|| "Whisper.cpp".to_string());
         humm_core::postproc::reexport::run(humm_core::postproc::reexport::Request {
             settings: &settings,
             segments: &segments,
@@ -4205,6 +4272,7 @@ impl HummApp {
             task: spec.options.task,
             language: spec.options.language.map(|language| language.code()),
             model_size: size,
+            model_type: &model_type,
             formats: &formats,
         });
     }

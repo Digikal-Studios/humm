@@ -28,6 +28,7 @@ pub mod shortcuts;
 pub mod sleep;
 pub mod speaker_id;
 pub mod translate_seam;
+pub mod tray;
 pub mod viewer;
 pub mod viewmodel;
 pub mod views;

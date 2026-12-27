@@ -134,6 +134,8 @@ pub struct SheetState {
     pub identify_speakers: bool,
     /// Merge consecutive same-speaker sentences.
     pub merge_speaker_sentences: bool,
+    /// GigaAM maximum segment length in seconds, 10–30.
+    pub gigaam_max_segment_seconds: u32,
     /// Priming text for the model.
     pub initial_prompt: String,
     /// Free-text Hugging Face repo id. Non-empty overrides `model_size` at
@@ -243,6 +245,7 @@ impl SheetState {
             extract_speech: prefill.extract_speech,
             identify_speakers: prefill.identify_speakers,
             merge_speaker_sentences: prefill.merge_speaker_sentences,
+            gigaam_max_segment_seconds: 30,
             initial_prompt: prefill.initial_prompt.clone().unwrap_or_default(),
             hf_repo: prefill.hf_repo.clone().unwrap_or_default(),
             formats,
@@ -532,7 +535,7 @@ fn build_specs_with_paragraph_split(
     state: &SheetState,
     paragraph_split: Millis,
 ) -> Vec<(TranscriptionId, TaskSpec, Source)> {
-    let options = transcription_options_from_state(state);
+    let options = transcription_options_from_state(state, speaker_identification_available());
     let output = OutputSpec {
         formats: state.formats.clone(),
         paragraph_split,
@@ -576,23 +579,41 @@ fn build_specs_with_paragraph_split(
 /// [`spec_from_transcriber_settings`] (folder watch, F-030), so both call
 /// sites apply language/task/model/word-timestamps/initial-prompt/llm
 /// identically rather than maintaining two copies of the same mapping.
-fn transcription_options_from_state(state: &SheetState) -> TranscriptionOptions {
+fn transcription_options_from_state(
+    state: &SheetState,
+    identify_available: bool,
+) -> TranscriptionOptions {
     TranscriptionOptions {
-        language: state.language,
-        task: state.task,
+        language: gigaam_language(state.backend, state.language),
+        task: if state.backend == Backend::GigaAm {
+            TaskKind::Transcribe
+        } else {
+            state.task
+        },
         model: ModelSpec {
             backend: state.backend,
             size: state.model_size,
             hf_repo: non_empty_trimmed(&state.hf_repo),
         },
-        word_timestamps: state.word_timestamps,
-        initial_prompt: state.initial_prompt.clone(),
+        word_timestamps: state.backend != Backend::GigaAm && state.word_timestamps,
+        initial_prompt: if state.backend == Backend::GigaAm {
+            String::new()
+        } else {
+            state.initial_prompt.clone()
+        },
         temperature: DEFAULT_TEMPERATURE.to_vec(),
         llm: llm_options(state),
         extract_speech: state.extract_speech,
-        identify_speakers: state.identify_speakers,
+        identify_speakers: state.identify_speakers && identify_available,
         merge_speaker_sentences: state.merge_speaker_sentences,
     }
+}
+
+fn gigaam_language(backend: Backend, language: Option<Language>) -> Option<Language> {
+    if backend != Backend::GigaAm {
+        return language;
+    }
+    language.filter(|language| humm_gigaam::LANGUAGES.contains(&language.code()))
 }
 
 /// Builds a folder-watch auto-task's [`TaskSpec`] straight from a
@@ -639,7 +660,7 @@ pub(crate) fn spec_from_transcriber_settings(
     default_export_template: Option<&str>,
 ) -> TaskSpec {
     let state = SheetState::from_settings(settings, custom_model_available);
-    let options = transcription_options_from_state(&state);
+    let options = transcription_options_from_state(&state, true);
     TaskSpec {
         input: Input::Path(input),
         options,
@@ -862,11 +883,16 @@ pub(crate) fn render_task_combo(ui: &mut egui::Ui, id_salt: &str, task: &mut Tas
 /// The language combo row, shared by the options sheet and the recording
 /// window (see [`render_model_combo`]'s doc comment for why/how these are
 /// shared) — including the `HUMM_FAVORITE_LANGUAGES` favorites block.
-pub(crate) fn render_language_combo(
+/// Language combo. GigaAM lists Detect plus that engine's languages only.
+pub(crate) fn render_language_combo_for(
     ui: &mut egui::Ui,
     id_salt: &str,
     language: &mut Option<Language>,
+    gigaam: bool,
 ) {
+    if gigaam {
+        *language = gigaam_language(Backend::GigaAm, *language);
+    }
     ui.horizontal(|ui| {
         let label = ui.label(tr("options-language-label"));
         let selected = language
@@ -876,6 +902,17 @@ pub(crate) fn render_language_combo(
             .selected_text(selected)
             .show_ui(ui, |ui| {
                 ui.selectable_value(language, None, tr("language-detect"));
+                if gigaam {
+                    let mut codes: Vec<Language> = humm_gigaam::LANGUAGES
+                        .iter()
+                        .filter_map(|code| Language::parse(code))
+                        .collect();
+                    codes.sort_by_key(|language| language.english_name());
+                    for candidate in codes {
+                        ui.selectable_value(language, Some(candidate), candidate.english_name());
+                    }
+                    return;
+                }
 
                 let favorites = favorite_languages();
                 if !favorites.is_empty() {
@@ -886,7 +923,11 @@ pub(crate) fn render_language_combo(
                     ui.add_enabled(false, egui::Button::new("-------"));
                 }
 
-                let mut all: Vec<Language> = Language::all().to_vec();
+                let mut all: Vec<Language> = Language::all()
+                    .iter()
+                    .copied()
+                    .filter(|language| language.code() != "ky")
+                    .collect();
                 all.sort_by_key(|language| language.english_name());
                 for candidate in all {
                     ui.selectable_value(language, Some(candidate), candidate.english_name());
@@ -894,6 +935,16 @@ pub(crate) fn render_language_combo(
             })
             .response
             .labelled_by(label.id);
+    });
+}
+
+/// GigaAM maximum segment length, shown only while that engine is selected.
+pub(crate) fn render_gigaam_max_segment(ui: &mut egui::Ui, seconds: &mut u32) {
+    ui.horizontal(|ui| {
+        let label = ui.label(tr("options-gigaam-max-segment"));
+        ui.add(egui::DragValue::new(seconds).range(10..=30))
+            .labelled_by(label.id)
+            .on_hover_text(tr("options-gigaam-max-segment-tooltip"));
     });
 }
 
@@ -1184,10 +1235,24 @@ pub fn ui(
                 secrets,
             );
         }
-        render_task_combo(ui, "humm-options-task", &mut state.task);
-        render_language_combo(ui, "humm-options-language", &mut state.language);
-        ui.checkbox(&mut state.word_timestamps, tr("options-word-timestamps"))
-            .on_hover_text(tr("options-word-timestamps-tooltip"));
+        if state.backend != Backend::GigaAm {
+            render_task_combo(ui, "humm-options-task", &mut state.task);
+        } else {
+            state.task = TaskKind::Transcribe;
+        }
+        render_language_combo_for(
+            ui,
+            "humm-options-language",
+            &mut state.language,
+            state.backend == Backend::GigaAm,
+        );
+        if state.backend == Backend::GigaAm {
+            render_gigaam_max_segment(ui, &mut state.gigaam_max_segment_seconds);
+        }
+        if state.backend != Backend::GigaAm {
+            ui.checkbox(&mut state.word_timestamps, tr("options-word-timestamps"))
+                .on_hover_text(tr("options-word-timestamps-tooltip"));
+        }
 
         // F-027: disabled — with an actionable install-hint tooltip — only
         // when demucs itself is genuinely absent (Capabilities pattern,
@@ -1220,8 +1285,10 @@ pub fn ui(
 
         egui::CollapsingHeader::new(tr("options-advanced")).show(ui, |ui| {
             let prompt_label = ui.label(tr("options-initial-prompt-label"));
-            ui.text_edit_multiline(&mut state.initial_prompt)
-                .labelled_by(prompt_label.id);
+            ui.add_enabled_ui(state.backend != Backend::GigaAm, |ui| {
+                ui.text_edit_multiline(&mut state.initial_prompt)
+                    .labelled_by(prompt_label.id);
+            });
             if hf_repo_row_visible(state) {
                 let repo_label = ui.label(tr("options-hf-repo-label"));
                 ui.text_edit_singleline(&mut state.hf_repo)
@@ -1310,6 +1377,7 @@ mod tests {
             extract_speech: false,
             identify_speakers: false,
             merge_speaker_sentences: true,
+            gigaam_max_segment_seconds: 30,
             initial_prompt: String::new(),
             hf_repo: String::new(),
             formats: BTreeSet::new(),

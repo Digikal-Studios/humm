@@ -181,6 +181,9 @@ impl DownloaderEnsurer {
                 None => match humm_gigaam::download_snapshot(&self.root, &mut on_bytes, cancel) {
                     Ok(Some(path)) => Ok(path),
                     Ok(None) => Err(CoreError::Canceled),
+                    Err(detail) if detail == "canceled" || cancel.is_canceled() => {
+                        Err(CoreError::Canceled)
+                    }
                     Err(detail) => Err(CoreError::Model(ModelError::Unsupported { detail })),
                 },
             };

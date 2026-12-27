@@ -228,7 +228,13 @@ pub fn finish_speaker_docx_export(vm: &mut ViewerVm, deps: &ViewerDeps, include_
         );
         return;
     };
-    let title = vm.title.clone();
+    let title = deps
+        .store
+        .get_task(&vm.id)
+        .ok()
+        .flatten()
+        .and_then(|task| task.name.filter(|name| !name.is_empty()))
+        .unwrap_or_else(|| vm.title.clone());
     let stem = humm_core::export::safe_filename_component(&title);
     let default_path = file
         .parent()

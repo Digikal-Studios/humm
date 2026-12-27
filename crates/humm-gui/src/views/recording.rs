@@ -43,9 +43,8 @@ use crate::recording::{
 };
 use crate::views::audio_meter::audio_meter;
 use crate::views::options_sheet::{
-    api_key_row_visible, render_api_key_row, render_backend_combo, render_language_combo,
-    render_model_combo, render_task_combo, sheet_modal_title_and_body, size_combo_visible,
-    title_case,
+    api_key_row_visible, render_api_key_row, render_backend_combo, render_model_combo,
+    render_task_combo, sheet_modal_title_and_body, size_combo_visible, title_case,
 };
 use crate::views::presentation;
 use crate::views::recording_advanced;
@@ -238,8 +237,33 @@ pub fn recording_ui(
                 &deps.secrets,
             );
         }
-        render_task_combo(ui, "humm-recording-task", &mut vm.options.task);
-        render_language_combo(ui, "humm-recording-language", &mut vm.options.language);
+        if vm.options.backend != humm_core::domain::Backend::GigaAm {
+            render_task_combo(ui, "humm-recording-task", &mut vm.options.task);
+        } else {
+            vm.options.task = humm_core::domain::TaskKind::Transcribe;
+        }
+        crate::views::options_sheet::render_language_combo_for(
+            ui,
+            "humm-recording-language",
+            &mut vm.options.language,
+            vm.options.backend == humm_core::domain::Backend::GigaAm,
+        );
+        if vm.options.backend == humm_core::domain::Backend::GigaAm {
+            let mut seconds = settings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .postproc
+                .gigaam
+                .max_segment_seconds;
+            crate::views::options_sheet::render_gigaam_max_segment(ui, &mut seconds);
+            let mut guard = settings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.postproc.gigaam.max_segment_seconds != seconds.clamp(10, 30) {
+                guard.postproc.gigaam.max_segment_seconds = seconds.clamp(10, 30);
+                let _ = guard.save(settings_path);
+            }
+        }
         if ui.button(tr("recording-advanced-button")).clicked() {
             vm.advanced_requested = true;
         }

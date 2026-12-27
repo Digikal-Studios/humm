@@ -356,3 +356,13 @@ Implementing commits: `f24fb29` (state reuse), `1201ef9` (review fixes: golden-p
 **Standing Policy compliance:** trait boundary (`TranscriptionEngine`), adapter isolation (`humm-gigaam` is the crate that names GigaAM's ONNX sessions), version pinning via Cargo, graceful absence (missing snapshot downloads or fails the task with an actionable message). `ort` is already an approved FFI/runtime boundary from ADR-024; this ADR records the second adapter that names it.
 
 **Validation plan:** crate builds; GUI Model combo shows GigaAM only when the preference is on; a missing snapshot does not crash the app.
+
+## ADR-026 — System tray via `tray-icon`
+
+**Context:** Buzz creates a `QSystemTrayIcon` with Show and Quit so minimize/close-to-tray can hide the main window without stranding the user. An in-window menu drawn on the hidden viewport cannot restore or quit.
+
+**Decision:** `humm-gui` depends on `tray-icon` 0.21. The tray is created when either tray preference is on, and Show restores the window including clearing the minimized state.
+
+**Standing Policy compliance:** `tray-icon` is a Rust crate over the platform tray APIs. It is not a new subprocess or FFI adapter of our own. Missing tray support leaves the window visible.
+
+**Validation plan:** crate builds; enabling a tray preference creates the icon; Show un-minimizes the window.

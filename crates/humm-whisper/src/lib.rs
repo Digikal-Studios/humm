@@ -5,8 +5,12 @@
 
 mod engine;
 mod langdetect;
+#[cfg(target_os = "windows")]
+mod sleep;
 mod words;
 
 pub use engine::{LiveOptions, WhisperEngine};
 pub use langdetect::WhisperLangDetector;
+#[cfg(target_os = "windows")]
+pub use sleep::set_windows_execution_state;
 pub use words::{TokenInfo, group_words};

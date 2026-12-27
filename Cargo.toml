@@ -64,6 +64,7 @@ fd-lock = "4"
 egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
 eframe = { version = "0.38", features = ["persistence"] }
 egui_extras = { version = "0.38", features = ["serde"] }
+tray-icon = "0.21"
 rfd = "0.18"
 fluent = "0.17"
 unic-langid = { version = "0.9", features = ["macros"] }

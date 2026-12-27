@@ -171,6 +171,7 @@ fn show_step2(ui: &mut egui::Ui, vm: &mut SpeakerIdVm, deps: &SpeakerIdDeps, ctx
             .changed()
         {
             vm.save_as_new_recording = save_as_new;
+            vm.save_as_new_toggled = true;
         }
         if ui.button(tr("speaker-id-save-button")).clicked() {
             // The Speaker-ID window is itself a deferred child viewport, so a

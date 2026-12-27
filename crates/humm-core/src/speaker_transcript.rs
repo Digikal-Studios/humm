@@ -62,8 +62,9 @@ pub fn group_speaker_segments(
                 } else {
                     last.text = text;
                 }
-                last.end = segment.end;
             }
+            // Buzz always extends the group end, including an empty segment.
+            last.end = segment.end;
         } else {
             groups.push(SpeakerGroup {
                 speaker,
@@ -148,5 +149,12 @@ mod tests {
         let segments = vec![seg(0, 1000, "", "Alice"), seg(1000, 2000, "hello", "Alice")];
         let (groups, _) = group_speaker_segments(&segments, Millis(2000));
         assert_eq!(groups[0].text, "hello");
+    }
+
+    #[test]
+    fn empty_trailing_segment_extends_the_group_end() {
+        let segments = vec![seg(0, 1000, "hello", "Alice"), seg(1000, 2500, "", "Alice")];
+        let (groups, _) = group_speaker_segments(&segments, Millis(2000));
+        assert_eq!(groups[0].end, Millis(2500));
     }
 }

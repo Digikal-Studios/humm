@@ -84,8 +84,8 @@ use crate::i18n::tr;
 use crate::import::FileDialogs;
 use crate::views::options_sheet::{
     SheetModal, SheetState, api_key_row_visible, render_api_key_row, render_backend_combo,
-    render_export_checkboxes, render_language_combo, render_llm_translation_block,
-    render_model_combo, render_task_combo, sheet_modal_title_and_body, size_combo_visible,
+    render_export_checkboxes, render_llm_translation_block, render_model_combo, render_task_combo,
+    sheet_modal_title_and_body, size_combo_visible,
 };
 
 /// The Folder Watch tab's own live state, owned by
@@ -278,6 +278,12 @@ pub fn commit_options(
     persist_folder_watch(settings, settings_path, flash, |fw| {
         state.sheet.write_to(&mut fw.options)
     });
+    let mut guard = settings
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.postproc.gigaam.max_segment_seconds =
+        state.sheet.gigaam_max_segment_seconds.clamp(10, 30);
+    let _ = guard.save(settings_path);
 }
 
 /// Whether this frame's embedded-options commit should flash "Saved".
@@ -419,27 +425,42 @@ pub fn ui(
                 secrets,
             );
         }
-        render_task_combo(ui, "humm-prefs-fw-task", &mut state.sheet.task);
-        render_language_combo(ui, "humm-prefs-fw-language", &mut state.sheet.language);
-        ui.checkbox(
-            &mut state.sheet.word_timestamps,
-            tr("options-word-timestamps"),
-        )
-        .on_hover_text(tr("options-word-timestamps-tooltip"));
-        render_export_checkboxes(ui, &mut state.sheet.formats);
-        if crate::views::options_sheet::speaker_identification_available() {
-            ui.checkbox(
-                &mut state.sheet.identify_speakers,
-                tr("options-identify-speakers"),
-            )
-            .on_hover_text(tr("options-identify-speakers-tooltip"));
-            ui.add_enabled_ui(state.sheet.identify_speakers, |ui| {
-                ui.checkbox(
-                    &mut state.sheet.merge_speaker_sentences,
-                    tr("options-merge-speaker-sentences"),
-                );
-            });
+        if state.sheet.backend != humm_core::domain::Backend::GigaAm {
+            render_task_combo(ui, "humm-prefs-fw-task", &mut state.sheet.task);
+        } else {
+            state.sheet.task = humm_core::domain::TaskKind::Transcribe;
         }
+        crate::views::options_sheet::render_language_combo_for(
+            ui,
+            "humm-prefs-fw-language",
+            &mut state.sheet.language,
+            state.sheet.backend == humm_core::domain::Backend::GigaAm,
+        );
+        if state.sheet.backend == humm_core::domain::Backend::GigaAm {
+            crate::views::options_sheet::render_gigaam_max_segment(
+                ui,
+                &mut state.sheet.gigaam_max_segment_seconds,
+            );
+        }
+        if state.sheet.backend != humm_core::domain::Backend::GigaAm {
+            ui.checkbox(
+                &mut state.sheet.word_timestamps,
+                tr("options-word-timestamps"),
+            )
+            .on_hover_text(tr("options-word-timestamps-tooltip"));
+        }
+        render_export_checkboxes(ui, &mut state.sheet.formats);
+        ui.checkbox(
+            &mut state.sheet.identify_speakers,
+            tr("options-identify-speakers"),
+        )
+        .on_hover_text(tr("options-identify-speakers-tooltip"));
+        ui.add_enabled_ui(state.sheet.identify_speakers, |ui| {
+            ui.checkbox(
+                &mut state.sheet.merge_speaker_sentences,
+                tr("options-merge-speaker-sentences"),
+            );
+        });
         let preset_clicked =
             render_llm_translation_block(ui, "humm-prefs-fw-llm-model-presets", &mut state.sheet);
 

@@ -25,6 +25,8 @@ pub struct Request<'a> {
     pub language: Option<&'a str>,
     /// Model size filled into `{{ model_size }}`.
     pub model_size: &'a str,
+    /// Model type filled into `{{ model_type }}` (Buzz `transcription.model_type`).
+    pub model_type: &'a str,
     /// Formats chosen when the transcript was first exported.
     pub formats: &'a [OutputFormat],
 }
@@ -40,6 +42,7 @@ pub fn run(request: Request<'_>) -> Vec<PathBuf> {
         task,
         language,
         model_size,
+        model_type,
         formats,
     } = request;
     if !settings.enabled || formats.is_empty() || segments.is_empty() {
@@ -65,7 +68,7 @@ pub fn run(request: Request<'_>) -> Vec<PathBuf> {
     } else {
         template
     };
-    let file_name = output_file_name(name, file, task, language, model_size, template);
+    let file_name = output_file_name(name, file, task, language, model_type, model_size, template);
     let mut written = Vec::new();
     for format in formats {
         let path = folder.join(format!("{file_name}.{}", format.as_str()));
@@ -93,6 +96,7 @@ fn output_file_name(
     file: Option<&Path>,
     task: TaskKind,
     language: Option<&str>,
+    model_type: &str,
     model_size: &str,
     template: &str,
 ) -> String {
@@ -114,7 +118,7 @@ fn output_file_name(
         .replace("{{ input_file_name }}", &input_file_name)
         .replace("{{ task }}", task.as_str())
         .replace("{{ language }}", language.unwrap_or(""))
-        .replace("{{ model_type }}", "whispercpp")
+        .replace("{{ model_type }}", model_type)
         .replace("{{ model_size }}", model_size)
         .replace(
             "{{ date_time }}",

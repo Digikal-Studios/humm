@@ -471,6 +471,9 @@ pub struct SpeakerIdVm {
     pub(crate) save_requested: bool,
     /// Buzz `save_as_new_recording`, default off (replace in place).
     pub save_as_new_recording: bool,
+    /// Set when the Save-as-new checkbox changes, so the preference is
+    /// written immediately (Buzz `_on_save_as_new_recording_toggled`).
+    pub(crate) save_as_new_toggled: bool,
     /// Set by the render closure when the OS window's close is requested.
     pub(crate) close_requested: bool,
     /// Set when this source is re-opened while the window already exists
@@ -513,6 +516,7 @@ impl SpeakerIdVm {
             stop_at: None,
             save_requested: false,
             save_as_new_recording: false,
+            save_as_new_toggled: false,
             close_requested: false,
             focus_requested: false,
         })
@@ -1351,6 +1355,7 @@ mod tests {
             stop_at: None,
             save_requested: false,
             save_as_new_recording: false,
+            save_as_new_toggled: false,
             close_requested: false,
             focus_requested: false,
         }

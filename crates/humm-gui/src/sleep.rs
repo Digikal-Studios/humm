@@ -74,7 +74,7 @@ impl SleepInhibitor {
         }
         #[cfg(target_os = "windows")]
         {
-            set_windows_execution_state(true)?;
+            humm_whisper::set_windows_execution_state(true)?;
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
@@ -93,7 +93,7 @@ impl SleepInhibitor {
         }
         #[cfg(target_os = "windows")]
         {
-            set_windows_execution_state(false)?;
+            humm_whisper::set_windows_execution_state(false)?;
         }
         Ok(())
     }
@@ -102,26 +102,5 @@ impl SleepInhibitor {
 impl Drop for SleepInhibitor {
     fn drop(&mut self) {
         self.close();
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn set_windows_execution_state(acquire: bool) -> std::io::Result<()> {
-    const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
-    const ES_CONTINUOUS: u32 = 0x8000_0000;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn SetThreadExecutionState(es_flags: u32) -> u32;
-    }
-    let flags = if acquire {
-        ES_CONTINUOUS | ES_SYSTEM_REQUIRED
-    } else {
-        ES_CONTINUOUS
-    };
-    let result = unsafe { SetThreadExecutionState(flags) };
-    if result == 0 {
-        Err(std::io::Error::other("SetThreadExecutionState failed"))
-    } else {
-        Ok(())
     }
 }

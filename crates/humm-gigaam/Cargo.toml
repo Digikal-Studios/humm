@@ -12,6 +12,7 @@ sha2.workspace = true
 serde_json.workspace = true
 zip.workspace = true
 reqwest.workspace = true
+tokio.workspace = true
 log.workspace = true
 rustfft = "6"
 sentencepiece-rs = "0.2"

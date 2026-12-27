@@ -41,6 +41,11 @@ impl GigaAmEngine {
         })
     }
 
+    /// Updates the language conditioning vector without reloading ONNX.
+    pub fn set_language(&mut self, language: Option<&str>) -> Result<(), EngineError> {
+        self.model.set_language(language)
+    }
+
     /// Transcribes one live chunk, splitting anything longer than 30 s.
     pub fn transcribe_live(&mut self, samples: &[f32]) -> Result<String, EngineError> {
         let max_samples = 30 * 16_000;

@@ -653,6 +653,11 @@ pub struct ViewerVm {
     /// The single selected editor-table row, if any (Buzz single-row
     /// selection). The nudge shortcuts (⌘←/⌘→/⌘⇧←/⌘⇧→) act on this row.
     pub selected: Option<usize>,
+    /// Rows included in a multi-row speaker assignment. Always contains
+    /// [`Self::selected`] when that is set.
+    pub selected_rows: Vec<usize>,
+    /// When set, the Assign Speaker → New Speaker dialog is open.
+    pub new_speaker_prompt: Option<String>,
     /// The active inline cell editor, if the user is editing one cell.
     pub editing: Option<CellEditor>,
     /// Set to `Some(now)` on every successful store write; drives the
@@ -815,6 +820,8 @@ impl ViewerVm {
             smoke_autoplay: false,
             smoke_play_started: false,
             selected: None,
+            selected_rows: Vec::new(),
+            new_speaker_prompt: None,
             editing: None,
             saved_flash: None,
             saved_neighbor_adjusted: false,
@@ -892,6 +899,8 @@ impl ViewerVm {
             smoke_autoplay: false,
             smoke_play_started: false,
             selected: None,
+            selected_rows: Vec::new(),
+            new_speaker_prompt: None,
             editing: None,
             saved_flash: None,
             saved_neighbor_adjusted: false,
@@ -1207,15 +1216,34 @@ impl ViewerVm {
             }
             EditCol::Speaker => {
                 let speaker = text.trim().to_string();
-                self.rows[idx].speaker = speaker.clone();
-                self.has_speakers = self.rows.iter().any(|row| !row.speaker.trim().is_empty());
-                if self.mode == ViewMode::Speakers && !self.has_speakers {
-                    self.mode = ViewMode::Timestamps;
-                }
-                self.write_result(deps.store.update_segment_speaker(id, &speaker))
+                self.assign_speaker_to_rows(deps, &[idx], &speaker);
+                return;
             }
             EditCol::Start | EditCol::End => return,
         };
+        self.saved_neighbor_adjusted = false;
+        self.modified = true;
+        self.record_save(ok);
+    }
+
+    /// Assigns `speaker` to every row in `rows` (Buzz `assign_speaker_to_rows`).
+    pub fn assign_speaker_to_rows(&mut self, deps: &ViewerDeps, rows: &[usize], speaker: &str) {
+        let speaker = speaker.trim().to_string();
+        let mut ok = true;
+        for &idx in rows {
+            if idx >= self.rows.len() {
+                continue;
+            }
+            let id = self.rows[idx].id;
+            self.rows[idx].speaker = speaker.clone();
+            if !self.write_result(deps.store.update_segment_speaker(id, &speaker)) {
+                ok = false;
+            }
+        }
+        self.has_speakers = self.rows.iter().any(|row| !row.speaker.trim().is_empty());
+        if self.mode == ViewMode::Speakers && !self.has_speakers {
+            self.mode = ViewMode::Timestamps;
+        }
         self.saved_neighbor_adjusted = false;
         self.modified = true;
         self.record_save(ok);

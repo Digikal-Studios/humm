@@ -112,16 +112,16 @@ pub fn download_snapshot(
     let total: u64 = FILES.iter().map(|(_, _, size)| *size).sum();
     let mut done = 0u64;
     let mut signatures = Vec::new();
-    let client = humm_core::http::blocking_client();
+    let client = download_client();
 
     for (name, digest, size) in FILES {
         if cancel.is_canceled() {
             return Ok(None);
         }
         let path = snapshot.join(name);
-        let signature = match verified_signature(&path, digest, cancel)? {
-            Some(signature) => signature,
-            None => download_file(DownloadFile {
+        let signature = match verified_signature(&path, digest, cancel) {
+            Ok(Some(signature)) => signature,
+            Ok(None) => match download_file(DownloadFile {
                 client: &client,
                 name,
                 path: &path,
@@ -130,7 +130,13 @@ pub fn download_snapshot(
                 total,
                 progress,
                 cancel,
-            })?,
+            }) {
+                Ok(signature) => signature,
+                Err(err) if err == "canceled" => return Ok(None),
+                Err(err) => return Err(err),
+            },
+            Err(err) if err == "canceled" => return Ok(None),
+            Err(err) => return Err(err),
         };
         done += size;
         progress(GigaAmDownloadProgress {
@@ -146,6 +152,32 @@ pub fn download_snapshot(
     }
     fs::write(snapshot.join(VERIFIED_MARKER), verified).map_err(|err| err.to_string())?;
     Ok(Some(snapshot))
+}
+
+/// Buzz GigaAM download GET uses `timeout=60` (`model.py`). That bound is
+/// connect plus inactivity, not a cap on the whole transfer.
+fn download_client() -> reqwest::Client {
+    let timeout = std::time::Duration::from_secs(60);
+    loop {
+        match humm_core::http::async_client_builder()
+            .connect_timeout(timeout)
+            .read_timeout(timeout)
+            .build()
+        {
+            Ok(client) => return client,
+            Err(err) => {
+                log::error!("failed to build a GigaAM download client ({err}); retrying");
+            }
+        }
+    }
+}
+
+fn block_on<T>(future: impl std::future::Future<Output = T>) -> Result<T, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| err.to_string())?;
+    Ok(runtime.block_on(future))
 }
 
 fn snapshot_signature(snapshot: &Path) -> Result<String, String> {
@@ -205,7 +237,7 @@ fn hash_file(path: &Path, cancel: &CancelToken) -> Result<String, String> {
 }
 
 struct DownloadFile<'a> {
-    client: &'a reqwest::blocking::Client,
+    client: &'a reqwest::Client,
     name: &'a str,
     path: &'a Path,
     digest: &'a str,
@@ -260,7 +292,7 @@ fn download_file(request: DownloadFile<'_>) -> Result<String, String> {
 }
 
 struct DownloadOnce<'a> {
-    client: &'a reqwest::blocking::Client,
+    client: &'a reqwest::Client,
     url: &'a str,
     part: &'a Path,
     digest: &'a str,
@@ -286,7 +318,7 @@ fn download_once(request: DownloadOnce<'_>) -> Result<String, String> {
     if offset > 0 {
         request = request.header("Range", format!("bytes={offset}-"));
     }
-    let mut response = request.send().map_err(|err| err.to_string())?;
+    let mut response = block_on(request.send())?.map_err(|err| err.to_string())?;
     let status = response.status();
     let mut hasher = Sha256::new();
     let mut file;
@@ -311,18 +343,16 @@ fn download_once(request: DownloadOnce<'_>) -> Result<String, String> {
         written = 0;
         file = fs::File::create(part).map_err(|err| err.to_string())?;
     }
-    let mut buf = vec![0u8; CHUNK];
     loop {
         if cancel.is_canceled() {
             return Err("canceled".to_string());
         }
-        let n = response.read(&mut buf).map_err(|err| err.to_string())?;
-        if n == 0 {
+        let Some(chunk) = block_on(response.chunk())?.map_err(|err| err.to_string())? else {
             break;
-        }
-        file.write_all(&buf[..n]).map_err(|err| err.to_string())?;
-        hasher.update(&buf[..n]);
-        written += n as u64;
+        };
+        file.write_all(&chunk).map_err(|err| err.to_string())?;
+        hasher.update(&chunk);
+        written += chunk.len() as u64;
         progress(GigaAmDownloadProgress {
             downloaded: (done + written).min(total),
             total,

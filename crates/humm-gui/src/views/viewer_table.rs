@@ -98,7 +98,10 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
     // Pull the active editor out so the per-cell closures can mutate its buffer
     // without reborrowing `vm` (whose rows they read immutably for labels).
     let mut editing = vm.editing.take();
-    let mut click_select: Option<usize> = None;
+    let mut click_select: Option<(usize, egui::Modifiers)> = None;
+    let mut context_row: Option<usize> = None;
+    let mut assign_speaker: Option<String> = None;
+    let mut open_new_speaker = false;
     let mut should_commit = false;
     let row_count = vm.rows.len();
 
@@ -137,7 +140,7 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
             let body_visuals = body.ui_mut().visuals().clone();
             body.rows(row_height, row_count, |mut row| {
                 let idx = row.index();
-                row.set_selected(vm.selected == Some(idx));
+                row.set_selected(vm.selected_rows.contains(&idx) || vm.selected == Some(idx));
                 let mut row_layout = egui::Rect::NOTHING;
                 for &col in &columns {
                     let editing_here = editing
@@ -150,15 +153,31 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
                     } else {
                         cell_display(&vm.rows[idx], col)
                     };
+                    let speaker_color = if col == EditCol::Speaker {
+                        speaker_color_for(&vm.rows, &vm.rows[idx].speaker)
+                    } else {
+                        None
+                    };
+                    let known_speakers = speaker_names(&vm.rows);
                     let mut response = None;
                     row.col(|ui| {
                         // Current cell layout, not Response::rect: egui 0.38
                         // prefers last frame's widget rect on the response.
                         row_layout = row_layout.union(ui.max_rect());
                         if editing_here {
-                            if render_editor(ui, editing.as_mut().expect("editing cell")) {
+                            if col == EditCol::Speaker {
+                                if render_speaker_editor(
+                                    ui,
+                                    editing.as_mut().expect("editing cell"),
+                                    &known_speakers,
+                                ) {
+                                    should_commit = true;
+                                }
+                            } else if render_editor(ui, editing.as_mut().expect("editing cell")) {
                                 should_commit = true;
                             }
+                        } else if col == EditCol::Speaker {
+                            response = Some(speaker_cell(ui, label, speaker_color));
                         } else {
                             response = Some(interactive_cell(ui, col, label));
                         }
@@ -166,9 +185,32 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
                     if let Some(response) = response {
                         if response.double_clicked() {
                             begin_edit = Some((idx, col));
-                            click_select = Some(idx);
+                            click_select = Some((idx, egui::Modifiers::NONE));
                         } else if response.clicked() {
-                            click_select = Some(idx);
+                            click_select = Some((idx, response.ctx.input(|input| input.modifiers)));
+                        }
+                        if response.secondary_clicked() {
+                            context_row = Some(idx);
+                        }
+                        if vm.has_speakers {
+                            response.context_menu(|ui| {
+                                ui.menu_button(tr("viewer-assign-speaker"), |ui| {
+                                    if ui.button(tr("viewer-speaker-unassigned")).clicked() {
+                                        assign_speaker = Some(String::new());
+                                        ui.close();
+                                    }
+                                    for speaker in &known_speakers {
+                                        if ui.button(speaker).clicked() {
+                                            assign_speaker = Some(speaker.clone());
+                                            ui.close();
+                                        }
+                                    }
+                                    if ui.button(tr("viewer-new-speaker")).clicked() {
+                                        open_new_speaker = true;
+                                        ui.close();
+                                    }
+                                });
+                            });
                         }
                     }
                 }
@@ -178,7 +220,7 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
                     row_layout,
                     idx.is_multiple_of(2),
                     hovered_row == Some(idx),
-                    vm.selected == Some(idx),
+                    vm.selected_rows.contains(&idx) || vm.selected == Some(idx),
                 );
             });
         });
@@ -191,13 +233,26 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
     if should_commit && let Some(editor) = vm.editing.take() {
         commit_editor(vm, deps, editor, &mut applied);
     }
-    if let Some(idx) = click_select {
-        vm.selected = Some(idx);
+    if let Some((idx, modifiers)) = click_select {
+        apply_row_selection(vm, idx, modifiers);
         // Record the genuine pointer selection for the player's segment-click
         // logic (seek-if-outside + loop range). Search/follow selection sets
         // `vm.selected` through other paths, so it never triggers a seek.
         vm.segment_click = Some(idx);
     }
+    if let Some(idx) = context_row
+        && !vm.selected_rows.contains(&idx)
+    {
+        apply_row_selection(vm, idx, egui::Modifiers::NONE);
+    }
+    if open_new_speaker {
+        vm.new_speaker_prompt = Some(String::new());
+    }
+    if let Some(speaker) = assign_speaker {
+        let rows = assignment_rows(vm);
+        vm.assign_speaker_to_rows(deps, &rows, &speaker);
+    }
+    render_new_speaker_prompt(ui, vm, deps);
     if let Some((idx, col)) = begin_edit
         && vm.editing.is_none()
         && idx < vm.rows.len()
@@ -379,6 +434,162 @@ fn render_text_editor(ui: &mut egui::Ui, editor: &mut CellEditor) -> bool {
         editor.just_opened = false;
     }
     commit_key || response.lost_focus()
+}
+
+fn speaker_names(rows: &[SegmentRow]) -> Vec<String> {
+    let mut names = Vec::new();
+    for row in rows {
+        let speaker = row.speaker.trim();
+        if !speaker.is_empty() && !names.iter().any(|known| known == speaker) {
+            names.push(speaker.to_string());
+        }
+    }
+    names
+}
+
+fn speaker_color_for(rows: &[SegmentRow], speaker: &str) -> Option<egui::Color32> {
+    let speaker = speaker.trim();
+    if speaker.is_empty() {
+        return None;
+    }
+    let order = speaker_names(rows);
+    let hex = humm_core::speaker_transcript::speaker_color(speaker, &order);
+    parse_hex_color(hex)
+}
+
+fn parse_hex_color(hex: &str) -> Option<egui::Color32> {
+    let hex = hex.trim_start_matches('#');
+    if hex.len() != 6 {
+        return None;
+    }
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    Some(egui::Color32::from_rgb(
+        ((value >> 16) & 0xff) as u8,
+        ((value >> 8) & 0xff) as u8,
+        (value & 0xff) as u8,
+    ))
+}
+
+fn speaker_cell(ui: &mut egui::Ui, text: String, color: Option<egui::Color32>) -> egui::Response {
+    ui.horizontal(|ui| {
+        if let Some(color) = color {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), Sense::hover());
+            ui.painter().circle_filled(rect.center(), 5.0, color);
+        }
+        ui.add(egui::Label::new(text).wrap().selectable(false));
+    });
+    let rect = ui.max_rect();
+    let id = ui.scope_id().with("cell-speaker");
+    ui.interact(rect, id, Sense::CLICK)
+}
+
+fn render_speaker_editor(ui: &mut egui::Ui, editor: &mut CellEditor, speakers: &[String]) -> bool {
+    let commit_key = ui.input_mut(|input| {
+        input.consume_key(Modifiers::NONE, Key::Enter)
+            || input.consume_key(Modifiers::NONE, Key::Tab)
+    });
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt(("speaker-editor", editor.row))
+            .selected_text(if editor.buffer.trim().is_empty() {
+                tr("viewer-speaker-unassigned")
+            } else {
+                editor.buffer.clone()
+            })
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(
+                        editor.buffer.trim().is_empty(),
+                        tr("viewer-speaker-unassigned"),
+                    )
+                    .clicked()
+                {
+                    editor.buffer.clear();
+                    changed = true;
+                }
+                for speaker in speakers {
+                    if ui
+                        .selectable_label(editor.buffer == *speaker, speaker)
+                        .clicked()
+                    {
+                        editor.buffer = speaker.clone();
+                        changed = true;
+                    }
+                }
+            });
+        let response =
+            ui.add(egui::TextEdit::singleline(&mut editor.buffer).desired_width(f32::INFINITY));
+        if editor.just_opened {
+            response.request_focus();
+            editor.just_opened = false;
+        }
+        changed |= response.lost_focus();
+    });
+    commit_key || changed
+}
+
+fn apply_row_selection(vm: &mut ViewerVm, idx: usize, modifiers: egui::Modifiers) {
+    if modifiers.command || modifiers.ctrl {
+        if let Some(pos) = vm.selected_rows.iter().position(|row| *row == idx) {
+            vm.selected_rows.remove(pos);
+        } else {
+            vm.selected_rows.push(idx);
+        }
+        vm.selected = vm.selected_rows.last().copied();
+    } else if modifiers.shift {
+        let anchor = vm.selected.unwrap_or(idx);
+        let (start, end) = if anchor <= idx {
+            (anchor, idx)
+        } else {
+            (idx, anchor)
+        };
+        vm.selected_rows = (start..=end).collect();
+        vm.selected = Some(idx);
+    } else {
+        vm.selected = Some(idx);
+        vm.selected_rows = vec![idx];
+    }
+}
+
+fn assignment_rows(vm: &ViewerVm) -> Vec<usize> {
+    if vm.selected_rows.is_empty() {
+        vm.selected.into_iter().collect()
+    } else {
+        vm.selected_rows.clone()
+    }
+}
+
+fn render_new_speaker_prompt(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) {
+    let Some(name) = vm.new_speaker_prompt.as_mut() else {
+        return;
+    };
+    let mut close = false;
+    let mut assign = false;
+    egui::Window::new(tr("viewer-new-speaker-title"))
+        .collapsible(false)
+        .show(ui.ctx(), |ui| {
+            ui.label(tr("viewer-new-speaker-prompt"));
+            ui.text_edit_singleline(name);
+            ui.horizontal(|ui| {
+                if ui.button(tr("dialog-ok")).clicked() {
+                    assign = true;
+                    close = true;
+                }
+                if ui.button(tr("dialog-cancel")).clicked() {
+                    close = true;
+                }
+            });
+        });
+    if assign {
+        let speaker = vm.new_speaker_prompt.clone().unwrap_or_default();
+        if !speaker.trim().is_empty() {
+            let rows = assignment_rows(vm);
+            vm.assign_speaker_to_rows(deps, &rows, &speaker);
+        }
+    }
+    if close {
+        vm.new_speaker_prompt = None;
+    }
 }
 
 /// Commits a finished editor: timestamp cells parse the buffer and route
