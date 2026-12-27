@@ -619,3 +619,34 @@ recording-copy-button = Kopyala
 recording-copy-tooltip = Deşifreyi panoya kopyala
 recording-copy-copied = Kopyalandı!
 recording-copy-nothing = Kopyalanacak bir şey yok!
+
+## Buzz feature-gap strings
+options-identify-speakers = Konuşmacıları belirle
+options-merge-speaker-sentences = Konuşmacı cümlelerini birleştir
+prefs-general-close-to-tray = Sistem tepsisine kapat
+prefs-general-minimize-to-tray = Sistem tepsisine küçült
+prefs-general-prevent-sleep = Deşifreler sıradayken sistemin uyku moduna geçmesini engelle
+speaker-id-save-as-new = Yeni kayıt olarak kaydet
+tray-quit = Çık
+viewer-col-speaker = Konuşmacı
+viewer-export-speakers-docx = DOCX – Konuşmacılar
+viewer-export-speakers-timestamps = Her konuşmacı geçişi için zaman damgası eklensin mi?
+viewer-mode-speakers = Konuşmacılar
+viewer-speaker-all = Tüm konuşmacılar
+viewer-speaker-filter-label = Konuşmacı:
+viewer-speaker-none = Bu konuşmacıya ait bölüm yok.
+viewer-speaker-unassigned = Atanmamış
+dialog-yes = Evet
+dialog-no = Hayır
+options-identify-speakers-tooltip = Deşifreden sonra konuşmacıları belirler ve dışa aktarılan deşifrelere konuşmacı etiketleri ekler. Deşifre daha uzun sürer.
+prefs-general-close-to-tray-tooltip = Ana pencere kapatıldığında humm'ı çalışır durumda tut. Çıkmak için tepsi menüsündeki Çık seçeneğini kullanın.
+tray-show = humm'ı Göster
+tray-title = humm
+
+options-backend-gigaam = GigaAM
+prefs-postproc-reexport-title = Re-export after editing
+prefs-postproc-reexport-enable = Enable Re-export after editing
+prefs-postproc-reexport-file-name = File name
+prefs-postproc-gigaam-title = GigaAM speech recognition
+prefs-postproc-gigaam-enable = Enable GigaAM speech recognition
+prefs-postproc-gigaam-threads = CPU threads

@@ -288,6 +288,7 @@ fn execute(args: &AddArgs, language: Option<Language>) -> ExitCode {
         // `true` and the isolator wired into `RunnerDeps` below is real.
         extract_speech: args.extract_speech,
         identify_speakers: args.identify_speakers,
+        merge_speaker_sentences: true,
     };
     let output = OutputSpec {
         formats,
@@ -763,6 +764,11 @@ impl EngineFactory for CliEngineFactory {
                 );
                 Ok(Box::new(engine) as Box<dyn TranscriptionEngine>)
             }
+            Backend::GigaAm => Err(CoreError::Engine(
+                humm_core::error::EngineError::Inference {
+                    detail: "GigaAM is available from the graphical interface".to_string(),
+                },
+            )),
         }
     }
 }

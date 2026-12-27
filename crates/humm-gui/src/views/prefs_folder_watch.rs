@@ -389,7 +389,18 @@ pub fn ui(
         // `SheetState::write_to` persists.
         let before = persisted_projection(&state.sheet);
 
-        render_backend_combo(ui, "humm-prefs-fw-backend", &mut state.sheet.backend);
+        let gigaam_enabled = settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .postproc
+            .gigaam
+            .enabled;
+        render_backend_combo(
+            ui,
+            "humm-prefs-fw-backend",
+            &mut state.sheet.backend,
+            gigaam_enabled,
+        );
         if size_combo_visible(state.sheet.backend) {
             render_model_combo(
                 ui,
@@ -416,6 +427,19 @@ pub fn ui(
         )
         .on_hover_text(tr("options-word-timestamps-tooltip"));
         render_export_checkboxes(ui, &mut state.sheet.formats);
+        if crate::views::options_sheet::speaker_identification_available() {
+            ui.checkbox(
+                &mut state.sheet.identify_speakers,
+                tr("options-identify-speakers"),
+            )
+            .on_hover_text(tr("options-identify-speakers-tooltip"));
+            ui.add_enabled_ui(state.sheet.identify_speakers, |ui| {
+                ui.checkbox(
+                    &mut state.sheet.merge_speaker_sentences,
+                    tr("options-merge-speaker-sentences"),
+                );
+            });
+        }
         let preset_clicked =
             render_llm_translation_block(ui, "humm-prefs-fw-llm-model-presets", &mut state.sheet);
 

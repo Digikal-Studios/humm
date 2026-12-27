@@ -1980,7 +1980,11 @@ impl Runner {
             .map_err(classify)?;
 
         let mut tuning = self.tuning.clone();
-        tuning.vad_model = ensurer.ensure_vad(&mut on_progress, token);
+        tuning.vad_model = if model.backend == crate::domain::Backend::GigaAm {
+            None
+        } else {
+            ensurer.ensure_vad(&mut on_progress, token)
+        };
 
         Ok((resolved, tuning))
     }

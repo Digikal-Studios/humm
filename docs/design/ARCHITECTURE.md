@@ -20,14 +20,15 @@ humm/
 │   ├── humm-dfn/              # ADAPTER (M8): DeepFilterNet3 noise reduction — git-pinned
 │   │                          #  deep_filter + tract, model embedded at compile time;
 │   │                          #  composes humm-media for decode/encode (see below)
-│   ├── humm-diarize/          # ADAPTER (M8): speaker diarization — the only crate
-│   │                          #  naming ort (=2.0.0-rc.12) or speakrs (=0.5.0)
+│   ├── humm-diarize/          # ADAPTER (M8): speaker diarization — names
+│   │                          #  ort (=2.0.0-rc.12) and speakrs (=0.5.0)
+│   ├── humm-gigaam/           # ADAPTER: GigaAM Multilingual-v2 ONNX — names ort
 │   ├── humm-cli/              # binary: headless CLI (clap)
 │   └── humm-gui/              # binary: egui/eframe app
 └── docs/                      # analysis/ + design/ (living documents)
 ```
 
-Dependency rule (enforced by crate graph): binaries → adapters → core. Core depends on **no** adapter and no UI. Adapters implement core traits; nothing outside an adapter names ffmpeg, whisper.cpp, SQLite, PortAudio, yt-dlp, demucs, `deep_filter` or `ort`/`speakrs`. `unsafe` is permitted only in `humm-whisper` (FFI edge), documented with safety invariants.
+Dependency rule (enforced by crate graph): binaries → adapters → core. Core depends on **no** adapter and no UI. Adapters implement core traits; nothing outside an adapter names ffmpeg, whisper.cpp, SQLite, PortAudio, yt-dlp, demucs, `deep_filter`, `speakrs`, or `ort`. `unsafe` is permitted only in `humm-whisper` (FFI edge), documented with safety invariants.
 
 **Adapter composition (M8 as-built).** `humm-dfn` depends on `humm-media` (`FfmpegDecoder::decode_mono_at` for its 48 kHz mono input, and the same crate's atomic file placement for its output) — an adapter consuming *another adapter*, rather than duplicating ffmpeg subprocess/cancellation/binary-resolution logic or pushing that logic down into core. This does not weaken the rule the diagram states: the arrow still points away from core (core imports neither), each crate still owns exactly one non-Rust boundary, and each still has its own contract-test suite. Read the rule as "binaries → adapters → core, and adapters may compose peer adapters", never "adapters → core only".
 

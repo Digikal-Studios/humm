@@ -12,6 +12,10 @@ Verification method legend:
 
 ---
 
+## Buzz `main` gap pass (2026-12-27)
+
+Against Buzz `67db33ed190537f41e1db987a568ab95c96467b6`, humm now stores the speaker on the segment, shows a Speakers view and Speaker column, exports DOCX – Speakers, offers Identify speakers on file import and folder watch, replaces the open transcript on Speaker-ID Save unless “Save as new recording” is checked, holds a sleep assertion while the queue is busy, can hide the main window to a tray restore surface, ships GigaAM behind a preference, re-exports after a modified viewer closes, reads WebVTT cues without hours in Skip Already Transcribed, clears the whisper.cpp word-merge buffer after each segment, and keeps a transcription completed when a completion export fails. F-006 and F-042 stay the named exceptions.
+
 ## Review-round-2 gap pass (2026-12-22)
 
 Live recording now keeps audio that arrives while a chunk is transcribing, up to Buzz's 3-batch queue cap (F-061). Export writes and upload POSTs, including `kind: translation`, run off the session thread (F-063, F-064). The recording window wakes the main window on Record, Stop, and close. Local live Whisper uses greedy decoding with `best_of` 2 and `--no-timestamps`. A capture that fails to open completes the live row. Capture prefers 16 kHz, keeps channel 0, and lowpasses before downsampling. Playback keeps the fractional cursor, wraps loop interpolation, and drops the resample chunk left by a seek. An OpenAI API task is labeled `OpenAI Whisper API`.

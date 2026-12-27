@@ -48,6 +48,8 @@ const TABLE_ID_SALT: &str = "humm-viewer-editor-table";
 const HEADER_HEIGHT: f32 = 22.0;
 /// Fixed Start/End column width (Buzz `setColumnWidth(START/END, 120)`).
 const TIME_COL_WIDTH: f32 = 120.0;
+/// Fixed Speaker column width (Buzz `SPEAKER_COLUMN_WIDTH`).
+const SPEAKER_COL_WIDTH: f32 = 160.0;
 /// Minimum width a text column keeps when the remainder is split.
 const TEXT_COL_MIN_WIDTH: f32 = 120.0;
 
@@ -71,7 +73,7 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
     let line_height = ui.text_style_height(&egui::TextStyle::Body);
     let row_height = line_height * 4.0;
     let table_height = ui.available_height().max(row_height);
-    let columns = visible_columns(vm.has_translations);
+    let columns = visible_columns(vm.has_translations, vm.has_speakers);
 
     // A one-shot center-scroll requested this frame: a search match (F-082,
     // `highlight_table_match`) or a playback scroll (follow-audio /
@@ -209,8 +211,12 @@ pub fn ui(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) -> Vec<EditAp
 
 /// The visible columns in display order — Translation only when the transcript
 /// has translations (Buzz hides it otherwise, `resizeEvent`).
-fn visible_columns(has_translations: bool) -> Vec<EditCol> {
-    let mut columns = vec![EditCol::Start, EditCol::End, EditCol::Text];
+fn visible_columns(has_translations: bool, has_speakers: bool) -> Vec<EditCol> {
+    let mut columns = vec![EditCol::Start, EditCol::End];
+    if has_speakers {
+        columns.push(EditCol::Speaker);
+    }
+    columns.push(EditCol::Text);
     if has_translations {
         columns.push(EditCol::Translation);
     }
@@ -222,6 +228,7 @@ fn visible_columns(has_translations: bool) -> Vec<EditCol> {
 fn column_spec(col: EditCol) -> Column {
     match col {
         EditCol::Start | EditCol::End => Column::exact(TIME_COL_WIDTH),
+        EditCol::Speaker => Column::exact(SPEAKER_COL_WIDTH),
         EditCol::Text | EditCol::Translation => Column::remainder().at_least(TEXT_COL_MIN_WIDTH),
     }
 }
@@ -233,6 +240,7 @@ fn column_header(col: EditCol) -> String {
         EditCol::End => "viewer-col-end",
         EditCol::Text => "viewer-col-text",
         EditCol::Translation => "viewer-col-translation",
+        EditCol::Speaker => "viewer-col-speaker",
     })
 }
 
@@ -242,8 +250,15 @@ fn cell_display(row: &SegmentRow, col: EditCol) -> String {
     match col {
         EditCol::Start => to_timestamp(row.start, '.'),
         EditCol::End => to_timestamp(row.end, '.'),
-        EditCol::Text => humm_core::export::with_speaker(&row.speaker, &row.text),
+        EditCol::Text => row.text.clone(),
         EditCol::Translation => row.translation.clone(),
+        EditCol::Speaker => {
+            if row.speaker.trim().is_empty() {
+                tr("viewer-speaker-unassigned")
+            } else {
+                row.speaker.clone()
+            }
+        }
     }
 }
 
@@ -266,6 +281,7 @@ fn col_salt(col: EditCol) -> &'static str {
         EditCol::End => "cell-end",
         EditCol::Text => "cell-text",
         EditCol::Translation => "cell-translation",
+        EditCol::Speaker => "cell-speaker",
     }
 }
 
@@ -277,6 +293,7 @@ fn open_editor(row: &SegmentRow, idx: usize, col: EditCol) -> CellEditor {
         EditCol::End => CellEditor::new(idx, col, to_timestamp(row.end, '.'), row.end),
         EditCol::Text => CellEditor::new(idx, col, row.text.clone(), Millis(0)),
         EditCol::Translation => CellEditor::new(idx, col, row.translation.clone(), Millis(0)),
+        EditCol::Speaker => CellEditor::new(idx, col, row.speaker.clone(), Millis(0)),
     }
 }
 
@@ -451,16 +468,25 @@ mod tests {
     #[test]
     fn visible_columns_gates_translation_on_has_translations() {
         assert_eq!(
-            visible_columns(false),
+            visible_columns(false, false),
             vec![EditCol::Start, EditCol::End, EditCol::Text]
         );
         assert_eq!(
-            visible_columns(true),
+            visible_columns(true, false),
             vec![
                 EditCol::Start,
                 EditCol::End,
                 EditCol::Text,
                 EditCol::Translation
+            ]
+        );
+        assert_eq!(
+            visible_columns(false, true),
+            vec![
+                EditCol::Start,
+                EditCol::End,
+                EditCol::Speaker,
+                EditCol::Text
             ]
         );
     }

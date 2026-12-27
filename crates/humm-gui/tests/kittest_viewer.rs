@@ -211,6 +211,7 @@ fn spec_for(file: &str) -> TaskSpec {
             llm: None,
             extract_speech: false,
             identify_speakers: false,
+            merge_speaker_sentences: true,
         },
         output: OutputSpec::default(),
     }
@@ -346,6 +347,54 @@ fn empty_transcript_shows_explanatory_state() {
     harness.run();
 
     harness.get_by_label_contains("No segments");
+}
+
+fn speaker_seg(start: i64, end: i64, text: &str, speaker: &str) -> Segment {
+    Segment {
+        start: Millis(start),
+        end: Millis(end),
+        text: text.into(),
+        translation: String::new(),
+        speaker: speaker.into(),
+    }
+}
+
+#[test]
+fn speakers_menu_entry_disabled_without_speakers() {
+    let (fixture, _dir) = fixture("/tmp/a.wav", &[seg(0, 1000, "hello", "")]);
+    let mut harness = build_harness(fixture);
+    harness.run();
+    harness.get_by_label("View").click();
+    harness.run();
+    let speakers = harness.get_by_label("Speakers");
+    assert!(
+        speakers.accesskit_node().is_disabled(),
+        "Speakers stays disabled until a segment stores a speaker"
+    );
+}
+
+#[test]
+fn speakers_view_groups_adjacent_same_speaker_segments() {
+    let (fixture, _dir) = fixture(
+        "/tmp/a.wav",
+        &[
+            speaker_seg(0, 1000, "Hello there.", "Alice"),
+            speaker_seg(1000, 2000, "How are you?", "Alice"),
+            speaker_seg(2000, 3000, "I am fine.", "Bob"),
+        ],
+    );
+    let mut harness = build_harness(fixture);
+    harness.run();
+    harness.get_by_label("View").click();
+    harness.run();
+    harness.get_by_label("Speakers").click();
+    harness.run();
+
+    harness.get_by_label_contains("Speaker:");
+    harness.get_by_label_contains("Alice");
+    harness.get_by_label_contains("Hello there. How are you?");
+    harness.get_by_label_contains("Bob");
+    harness.get_by_label_contains("I am fine.");
 }
 
 /// The milestone acceptance "edits survive restart" automated half: a commit

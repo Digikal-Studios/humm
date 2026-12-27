@@ -200,7 +200,18 @@ pub fn recording_ui(
         // size-if-visible, then the Api Key row-if-visible, then task/
         // language) — Buzz's model-*type* combo is likewise this group's
         // first row (`transcription_options_group_box.py:107-126`).
-        render_backend_combo(ui, "humm-recording-backend", &mut vm.options.backend);
+        let gigaam_enabled = settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .postproc
+            .gigaam
+            .enabled;
+        render_backend_combo(
+            ui,
+            "humm-recording-backend",
+            &mut vm.options.backend,
+            gigaam_enabled,
+        );
         // Both gates are the single-definition predicates
         // `views::options_sheet` also uses for the file-options sheet's own
         // identical rows (task 18 review: one visibility rule, not the same
@@ -273,6 +284,7 @@ pub fn recording_ui(
         // instead (ledger #L14).
         let size_text = match vm.options.backend {
             Backend::OpenAiApi => tr("options-backend-openai-api"),
+            Backend::GigaAm => tr("options-backend-gigaam"),
             Backend::Whisper => title_case(vm.options.model_size.as_str()),
         };
         let ratio_text = format!("{ratio:.1}");

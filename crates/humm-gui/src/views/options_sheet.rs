@@ -130,6 +130,10 @@ pub struct SheetState {
     /// (same "state persists, availability just gates the widget" shape as
     /// `hf_repo`/`custom_model_available`).
     pub extract_speech: bool,
+    /// Identify speakers after transcription.
+    pub identify_speakers: bool,
+    /// Merge consecutive same-speaker sentences.
+    pub merge_speaker_sentences: bool,
     /// Priming text for the model.
     pub initial_prompt: String,
     /// Free-text Hugging Face repo id. Non-empty overrides `model_size` at
@@ -237,6 +241,8 @@ impl SheetState {
             language: prefill.language.as_deref().and_then(Language::parse),
             word_timestamps: prefill.word_timestamps.unwrap_or(false),
             extract_speech: prefill.extract_speech,
+            identify_speakers: prefill.identify_speakers,
+            merge_speaker_sentences: prefill.merge_speaker_sentences,
             initial_prompt: prefill.initial_prompt.clone().unwrap_or_default(),
             hf_repo: prefill.hf_repo.clone().unwrap_or_default(),
             formats,
@@ -265,6 +271,8 @@ impl SheetState {
         settings.hf_repo = non_empty_trimmed(&self.hf_repo);
         settings.word_timestamps = Some(self.word_timestamps);
         settings.extract_speech = self.extract_speech;
+        settings.identify_speakers = self.identify_speakers;
+        settings.merge_speaker_sentences = self.merge_speaker_sentences;
         settings.initial_prompt = Some(self.initial_prompt.clone());
         settings.export_formats = Some(
             self.formats
@@ -305,6 +313,11 @@ impl std::fmt::Debug for SheetState {
 /// shared by [`SheetState::write_to`] (the `hf_repo` field) and
 /// [`build_specs`] (`ModelSpec.hf_repo`), so both apply the identical
 /// "blank means unset" rule to the same free-text field.
+/// Buzz hides speaker identification on Intel macOS.
+pub(crate) fn speaker_identification_available() -> bool {
+    !(cfg!(target_os = "macos") && cfg!(target_arch = "x86_64"))
+}
+
 fn non_empty_trimmed(s: &str) -> Option<String> {
     let trimmed = s.trim();
     if trimmed.is_empty() {
@@ -348,7 +361,7 @@ fn llm_options(state: &SheetState) -> Option<LlmTranslationOptions> {
 pub(crate) fn size_combo_visible(backend: Backend) -> bool {
     match backend {
         Backend::Whisper => true,
-        Backend::OpenAiApi => false,
+        Backend::OpenAiApi | Backend::GigaAm => false,
     }
 }
 
@@ -359,7 +372,7 @@ pub(crate) fn size_combo_visible(backend: Backend) -> bool {
 /// exhaustive-match shape as `size_combo_visible`, for the same reason.
 pub(crate) fn api_key_row_visible(backend: Backend) -> bool {
     match backend {
-        Backend::Whisper => false,
+        Backend::Whisper | Backend::GigaAm => false,
         Backend::OpenAiApi => true,
     }
 }
@@ -577,7 +590,8 @@ fn transcription_options_from_state(state: &SheetState) -> TranscriptionOptions 
         temperature: DEFAULT_TEMPERATURE.to_vec(),
         llm: llm_options(state),
         extract_speech: state.extract_speech,
-        identify_speakers: false,
+        identify_speakers: state.identify_speakers,
+        merge_speaker_sentences: state.merge_speaker_sentences,
     }
 }
 
@@ -764,6 +778,7 @@ fn summary_text(state: &SheetState) -> String {
     let backend_part = match state.backend {
         Backend::Whisper => tr("options-backend-whisper"),
         Backend::OpenAiApi => tr("options-backend-openai-api"),
+        Backend::GigaAm => tr("options-backend-gigaam"),
     };
     let mut parts = vec![backend_part];
     if size_combo_visible(state.backend) || non_empty_trimmed(&state.hf_repo).is_some() {
@@ -920,12 +935,21 @@ pub(crate) fn render_export_checkboxes(ui: &mut egui::Ui, formats: &mut BTreeSet
 /// preferences tab (`views/prefs_folder_watch.rs`, F-030c, design spec §8.4)
 /// renders the identical row over its own embedded `SheetState` with its own
 /// `id_salt`.
-pub(crate) fn render_backend_combo(ui: &mut egui::Ui, id_salt: &str, backend: &mut Backend) {
+pub(crate) fn render_backend_combo(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    backend: &mut Backend,
+    gigaam_enabled: bool,
+) {
+    if *backend == Backend::GigaAm && !gigaam_enabled {
+        *backend = Backend::Whisper;
+    }
     ui.horizontal(|ui| {
         let label = ui.label(tr("options-backend-label"));
         let selected = match *backend {
             Backend::Whisper => tr("options-backend-whisper"),
             Backend::OpenAiApi => tr("options-backend-openai-api"),
+            Backend::GigaAm => tr("options-backend-gigaam"),
         };
         egui::ComboBox::from_id_salt(id_salt)
             .selected_text(selected)
@@ -936,6 +960,9 @@ pub(crate) fn render_backend_combo(ui: &mut egui::Ui, id_salt: &str, backend: &m
                     Backend::OpenAiApi,
                     tr("options-backend-openai-api"),
                 );
+                if gigaam_enabled {
+                    ui.selectable_value(backend, Backend::GigaAm, tr("options-backend-gigaam"));
+                }
             })
             .response
             .labelled_by(label.id);
@@ -1089,6 +1116,7 @@ pub(crate) fn render_llm_model_prompt_fields(
 /// gates the "Extract speech" checkbox the same way — `app.rs`'s
 /// `Services.capabilities.demucs`, probed once at startup from the very
 /// `DemucsIsolator` wired into `RunnerDeps::isolator`.
+#[allow(clippy::too_many_arguments)]
 pub fn ui(
     ctx: &egui::Context,
     sheet: &mut Option<OptionsSheet>,
@@ -1097,6 +1125,7 @@ pub fn ui(
     demucs_available: bool,
     secrets: &Arc<dyn SecretStore>,
     model_root: &Path,
+    gigaam_enabled: bool,
 ) -> Option<SheetOutcome> {
     let OptionsSheet {
         request,
@@ -1128,7 +1157,12 @@ pub fn ui(
         ui.label(summary_text(state));
         ui.separator();
 
-        render_backend_combo(ui, "humm-options-backend", &mut state.backend);
+        render_backend_combo(
+            ui,
+            "humm-options-backend",
+            &mut state.backend,
+            gigaam_enabled,
+        );
         if size_combo_visible(state.backend) {
             render_model_combo(
                 ui,
@@ -1166,6 +1200,20 @@ pub fn ui(
         if !demucs_available {
             extract_speech_response
                 .on_disabled_hover_text(tr("options-extract-speech-missing-tooltip"));
+        }
+
+        if speaker_identification_available() {
+            ui.checkbox(
+                &mut state.identify_speakers,
+                tr("options-identify-speakers"),
+            )
+            .on_hover_text(tr("options-identify-speakers-tooltip"));
+            ui.add_enabled_ui(state.identify_speakers, |ui| {
+                ui.checkbox(
+                    &mut state.merge_speaker_sentences,
+                    tr("options-merge-speaker-sentences"),
+                );
+            });
         }
 
         render_export_checkboxes(ui, &mut state.formats);
@@ -1260,6 +1308,8 @@ mod tests {
             language: None,
             word_timestamps: false,
             extract_speech: false,
+            identify_speakers: false,
+            merge_speaker_sentences: true,
             initial_prompt: String::new(),
             hf_repo: String::new(),
             formats: BTreeSet::new(),

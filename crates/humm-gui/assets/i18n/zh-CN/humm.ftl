@@ -601,3 +601,34 @@ recording-copy-button = 复制
 recording-copy-tooltip = 复制识别内容到剪贴板
 recording-copy-copied = 已复制！
 recording-copy-nothing = 没有可复制的内容！
+
+## Buzz feature-gap strings
+options-identify-speakers = 识别说话人
+options-merge-speaker-sentences = 合并说话人句子
+prefs-general-close-to-tray = 关闭到系统托盘
+prefs-general-minimize-to-tray = 最小化到系统托盘
+prefs-general-prevent-sleep = 有转录任务排队时阻止系统睡眠
+speaker-id-save-as-new = 另存为新录音
+tray-quit = 退出
+viewer-col-speaker = 说话人
+viewer-export-speakers-docx = DOCX – 说话人
+viewer-export-speakers-timestamps = 是否为每次发言包含时间戳?
+viewer-mode-speakers = 说话人
+viewer-speaker-all = 所有说话人
+viewer-speaker-filter-label = 说话人:
+viewer-speaker-none = 该说话人没有片段。
+viewer-speaker-unassigned = 未指定
+dialog-yes = 是
+dialog-no = 否
+options-identify-speakers-tooltip = 在转录完成后识别说话人，并在导出的转录文本中添加说话人标签。转录将花费更长时间。
+prefs-general-close-to-tray-tooltip = 关闭主窗口时保持 humm 运行。使用托盘菜单中的“退出”来退出。
+tray-show = 显示 humm
+tray-title = humm
+
+options-backend-gigaam = GigaAM
+prefs-postproc-reexport-title = Re-export after editing
+prefs-postproc-reexport-enable = Enable Re-export after editing
+prefs-postproc-reexport-file-name = File name
+prefs-postproc-gigaam-title = GigaAM speech recognition
+prefs-postproc-gigaam-enable = Enable GigaAM speech recognition
+prefs-postproc-gigaam-threads = CPU threads

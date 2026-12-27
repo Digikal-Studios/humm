@@ -8,6 +8,7 @@ members = [
     "crates/humm-store",
     "crates/humm-dfn",
     "crates/humm-diarize",
+    "crates/humm-gigaam",
     "crates/humm-cli",
     "crates/humm-gui",
 ]

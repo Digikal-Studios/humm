@@ -173,11 +173,9 @@ fn parse_standard_words(segments: &[Value], offset_ms: i64) -> Vec<Segment> {
 /// `round(word.start * 1000 + offset_ms)`, the same rounding as the other
 /// OpenAI timestamp paths.
 ///
-/// `txt_buffer`/`txt_start`/`txt_end` are deliberately **not** reset
-/// between segments (Buzz declares them once, before the outer `for
-/// segment in segments:` loop at `:239-241`, and never clears them inside
-/// it) -- only reassigned by the space/comma branches when a flush
-/// succeeds. This port keeps that same scoping.
+/// After each whisper.cpp-server segment is flushed, Buzz `3d8ef30` clears
+/// `txt_buffer` so the next segment does not append that last word again.
+/// `txt_start`/`txt_end` stay as they were; only the buffer is emptied.
 fn parse_whisper_cpp_words(segments: &[Value], offset_ms: i64) -> Vec<Segment> {
     let mut result = Vec::new();
     let mut buffer: Vec<u8> = Vec::new();
@@ -213,9 +211,10 @@ fn parse_whisper_cpp_words(segments: &[Value], offset_ms: i64) -> Vec<Segment> {
             buf_end = end;
         }
 
-        // Append the last segment (Buzz `:267-268` -- this flush is
-        // *inside* the outer per-segment loop, not after it).
+        // Append the last word of this segment, then clear the buffer
+        // (Buzz `3d8ef30`: `txt_buffer = b''` after the per-segment flush).
         append_segment(&mut result, &buffer, buf_start, buf_end, offset_ms);
+        buffer.clear();
     }
 
     result
@@ -590,6 +589,43 @@ mod tests {
         assert_eq!(segments[0].end, Millis(61_380));
         assert_eq!(segments[1].start, Millis(61_380));
         assert_eq!(segments[1].end, Millis(62_580));
+    }
+
+    #[test]
+    fn wcpp_last_word_of_segment_is_not_repeated() {
+        // Buzz `test_whisper_cpp_last_word_of_segment_is_not_repeated` (`3d8ef30`).
+        let body = json!({
+            "segments": [
+                wcpp_segment(json!([
+                    {"word": " Hello", "start": 0.2, "end": 1.38},
+                    {"word": " world", "start": 1.38, "end": 2.58},
+                ])),
+                wcpp_segment(json!([
+                    {"word": " How", "start": 2.8, "end": 3.2},
+                    {"word": " are", "start": 3.2, "end": 3.6},
+                    {"word": " you", "start": 3.6, "end": 4.6},
+                ])),
+            ]
+        });
+        let segments = parse_response(&body, 0, true).expect("parses");
+        let texts: Vec<&str> = segments
+            .iter()
+            .map(|segment| segment.text.as_str())
+            .collect();
+        assert_eq!(texts, [" Hello", " world", " How", " are", " you"]);
+        assert_eq!(
+            segments
+                .iter()
+                .map(|segment| (segment.start.0, segment.end.0, segment.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (200, 1380, " Hello"),
+                (1380, 2580, " world"),
+                (2800, 3200, " How"),
+                (3200, 3600, " are"),
+                (3600, 4600, " you"),
+            ]
+        );
     }
 
     // -- append_segment's decode-failure guard, exercised directly ----------

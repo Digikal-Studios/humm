@@ -1,0 +1,21 @@
+[package]
+name = "humm-gigaam"
+version = "0.1.1"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+humm-core.workspace = true
+ort.workspace = true
+sha2.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+reqwest.workspace = true
+log.workspace = true
+rustfft = "6"
+sentencepiece-rs = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true
+pretty_assertions.workspace = true

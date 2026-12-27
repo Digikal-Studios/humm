@@ -17,6 +17,7 @@ humm-whisper = { path = "../humm-whisper", version = "0.1.1" }
 humm-audio = { path = "../humm-audio", version = "0.1.1" }
 humm-dfn = { path = "../humm-dfn", version = "0.1.1" }
 humm-diarize = { path = "../humm-diarize", version = "0.1.1" }
+humm-gigaam = { path = "../humm-gigaam", version = "0.1.1" }
 rtrb = { workspace = true }
 egui = { workspace = true }
 eframe = { workspace = true }

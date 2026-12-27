@@ -169,6 +169,22 @@ pub trait LiveEngineSession: Send {
     fn end_live_session(&mut self) {}
 }
 
+impl LiveEngineSession for humm_gigaam::GigaAmEngine {
+    fn transcribe_live(
+        &mut self,
+        samples: &[f32],
+        opts: &LiveOptions,
+        _prompt: &str,
+        cancel: &CancelToken,
+    ) -> Result<String, EngineError> {
+        if cancel.is_canceled() {
+            return Err(EngineError::Canceled);
+        }
+        let _ = opts;
+        humm_gigaam::GigaAmEngine::transcribe_live(self, samples)
+    }
+}
+
 impl LiveEngineSession for WhisperEngine {
     fn begin_live_session(&mut self) -> Result<(), EngineError> {
         WhisperEngine::begin_live_session(self)
@@ -245,6 +261,10 @@ impl LiveEngineFactory for RealLiveEngineFactory {
         model_path: &Path,
         use_gpu: bool,
     ) -> Result<Box<dyn LiveEngineSession>, EngineError> {
+        if model_path.is_dir() {
+            let engine = humm_gigaam::GigaAmEngine::load(model_path, None, 3, 30)?;
+            return Ok(Box::new(engine) as Box<dyn LiveEngineSession>);
+        }
         WhisperEngine::load(model_path, use_gpu)
             .map(|engine| Box::new(engine) as Box<dyn LiveEngineSession>)
     }

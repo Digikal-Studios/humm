@@ -680,3 +680,34 @@ recording-copy-button = Kopiëren
 recording-copy-tooltip = Transcriptie naar klembord kopiëren
 recording-copy-copied = Gekopieerd!
 recording-copy-nothing = Niets om te kopiëren!
+
+## Buzz feature-gap strings
+options-identify-speakers = Sprekers identificeren
+options-merge-speaker-sentences = Zinnen van sprekers samenvoegen
+prefs-general-close-to-tray = Sluiten naar systeemvak
+prefs-general-minimize-to-tray = Minimaliseren naar systeemvak
+prefs-general-prevent-sleep = Voorkom dat het systeem in slaapstand gaat terwijl er transcripties in de wachtrij staan
+speaker-id-save-as-new = Opslaan als nieuwe opname
+tray-quit = Afsluiten
+viewer-col-speaker = Spreker
+viewer-export-speakers-docx = DOCX – Sprekers
+viewer-export-speakers-timestamps = Tijdstippen voor elke spreekwisseling opnemen?
+viewer-mode-speakers = Sprekers
+viewer-speaker-all = Alle sprekers
+viewer-speaker-filter-label = Spreker:
+viewer-speaker-none = Geen segmenten voor deze spreker.
+viewer-speaker-unassigned = Niet toegewezen
+dialog-yes = Ja
+dialog-no = Nee
+options-identify-speakers-tooltip = Sprekers na de transcriptie identificeren en sprekerlabels toevoegen aan de geëxporteerde transcripties. De transcriptie duurt hierdoor langer.
+prefs-general-close-to-tray-tooltip = humm actief houden wanneer het hoofdvenster wordt gesloten. Gebruik Afsluiten in het systeemvakmenu om af te sluiten.
+tray-show = humm tonen
+tray-title = humm
+
+options-backend-gigaam = GigaAM
+prefs-postproc-reexport-title = Re-export after editing
+prefs-postproc-reexport-enable = Enable Re-export after editing
+prefs-postproc-reexport-file-name = File name
+prefs-postproc-gigaam-title = GigaAM speech recognition
+prefs-postproc-gigaam-enable = Enable GigaAM speech recognition
+prefs-postproc-gigaam-threads = CPU threads

@@ -689,3 +689,34 @@ recording-copy-button = コピー
 recording-copy-tooltip = 文字起こしをクリップボードにコピー
 recording-copy-copied = コピーしました！
 recording-copy-nothing = コピーするものがありません！
+
+## Buzz feature-gap strings
+options-identify-speakers = 話者を識別する
+options-merge-speaker-sentences = 話者の文を結合
+prefs-general-close-to-tray = 閉じるときにシステムトレイに格納
+prefs-general-minimize-to-tray = システムトレイに最小化
+prefs-general-prevent-sleep = 文字起こしがキューにある間はシステムのスリープを防止する
+speaker-id-save-as-new = 新しい録音として保存
+tray-quit = 終了
+viewer-col-speaker = 話者
+viewer-export-speakers-docx = DOCX – 話者
+viewer-export-speakers-timestamps = 話者の発話ごとにタイムスタンプを含めますか?
+viewer-mode-speakers = 話者
+viewer-speaker-all = すべての話者
+viewer-speaker-filter-label = 話者:
+viewer-speaker-none = この話者のセグメントはありません。
+viewer-speaker-unassigned = 未割り当て
+dialog-yes = はい
+dialog-no = いいえ
+options-identify-speakers-tooltip = 文字起こしの後に話者を識別し、出力される文字起こしに話者ラベルを追加します。文字起こしに時間がかかります。
+prefs-general-close-to-tray-tooltip = メインウィンドウを閉じてもhummを実行し続けます。終了するにはトレイメニューの「終了」を使用してください。
+tray-show = hummを表示
+tray-title = humm
+
+options-backend-gigaam = GigaAM
+prefs-postproc-reexport-title = Re-export after editing
+prefs-postproc-reexport-enable = Enable Re-export after editing
+prefs-postproc-reexport-file-name = File name
+prefs-postproc-gigaam-title = GigaAM speech recognition
+prefs-postproc-gigaam-enable = Enable GigaAM speech recognition
+prefs-postproc-gigaam-threads = CPU threads

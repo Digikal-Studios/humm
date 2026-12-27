@@ -2,7 +2,7 @@
 
 Ground truth: Buzz source at `/Users/jawad/RustroverProjects/buzz`. IDs are stable and referenced by `PARITY_MATRIX.md`. Format per feature: what it does / how invoked / inputs / outputs / errors & edges / source.
 
-Behavior target is current Buzz `main` `d09fedf38f433e9ea9c58f0cb693623e7dc0b9fd`. This inventory was written against v1.4.5 `aaf98634cd354be207e00cc5aaa1bfbd9e19cf22`. Later rows and the review-findings passes re-read Buzz `main` where a behavior changed. `d09fedf` is the transcript-search commit (composed and decomposed Hangul). Known gaps are in `docs/review/ledger.md` and `docs/review/buzz-main-gaps.md`. The CI fixture pin stays on `aaf98634`.
+Behavior target is current Buzz `main` `67db33ed190537f41e1db987a568ab95c96467b6`. This inventory was written against v1.4.5 `aaf98634cd354be207e00cc5aaa1bfbd9e19cf22`. Later rows and the review-findings passes re-read Buzz `main` where a behavior changed. `67db33e` is the Skip Already Transcribed WebVTT-without-hours commit. Known gaps are in `docs/review/ledger.md` and `docs/review/buzz-main-gaps.md`. The CI fixture pin stays on `aaf98634`.
 
 ID blocks: F-00x app & platform · F-02x import & file transcription · F-04x backends & models · F-06x live recording · F-08x transcript viewer · F-10x preferences · F-11x plugins.
 
@@ -67,7 +67,7 @@ URL: dialog with regex validation ("Invalid URL" on bad input); downloaded at ta
 - Source: `buzz/widgets/import_url_dialog.py`, `buzz/transcriber/file_transcriber.py:75-153`, `buzz/widgets/main_window.py:288-304`.
 
 ### F-023 — Transcription options window (per import)
-One window per import batch: model type/size (F-040), HF model id w/ live autocomplete (F-041), OpenAI key field (API backend), task (Transcribe / Translate to English), language (~99 + Detect; favorites via `BUZZ_FAVORITE_LANGUAGES`; MMS models swap to ISO-639-3 text input), word-level timings checkbox, extract speech checkbox (F-027), export format checkboxes TXT/SRT/VTT, Advanced dialog: initial prompt, AI-translation enable + model + instructions. Run disabled until required HF id present. All choices persisted (`file-transcriber/*`) and restored next time. Temperature exists in options dataclass (default 6-step tuple) but has **no GUI control**.
+One window per import batch: model type/size (F-040), HF model id w/ live autocomplete (F-041), OpenAI key field (API backend), task (Transcribe / Translate to English), language (~99 + Detect; favorites via `BUZZ_FAVORITE_LANGUAGES`; MMS models swap to ISO-639-3 text input), word-level timings checkbox, extract speech checkbox (F-027), Identify speakers and merge-speaker-sentences (hidden on Intel macOS), export format checkboxes TXT/SRT/VTT, Advanced dialog: initial prompt, AI-translation enable + model + instructions. Run disabled until required HF id present. All choices persisted (`file-transcriber/*`) and restored next time. Temperature exists in options dataclass (default 6-step tuple) but has **no GUI control**. When GigaAM is enabled in Post-processing, GigaAM appears in the Model drop-down.
 - Source: `buzz/widgets/transcriber/*.py`, `buzz/widgets/transcription_options_group_box.py` (in `widgets/transcriber/`), `buzz/widgets/transcriber/advanced_settings_dialog.py`.
 
 ### F-024 — Task queue & background execution
@@ -87,7 +87,7 @@ Optional pre-pass: Demucs htdemucs separates vocals → `<name>_speech.mp3`, whi
 - Source: `buzz/file_transcriber_queue_worker.py:55-108`, `demucs_repo` submodule.
 
 ### F-028 — Export on completion
-For each selected format, auto-write TXT/SRT/VTT next to input (or `--output-directory`/folder-watch output), filename from template (tokens + `%d-%b-%Y %H-%M-%S` datetime). Exact serialization in `EXTERNAL_SURFACE.md` §3.1-3.2. TXT paragraph split on ≥`BUZZ_PARAGRAPH_SPLIT_TIME` (2000 ms) gaps.
+For each selected format, auto-write TXT/SRT/VTT next to input (or `--output-directory`/folder-watch output), filename from template (tokens + `%d-%b-%Y %H-%M-%S` datetime). Exact serialization in `EXTERNAL_SURFACE.md` §3.1-3.2. TXT paragraph split on ≥`BUZZ_PARAGRAPH_SPLIT_TIME` (2000 ms) gaps. A failed TXT/SRT/VTT write is logged and the transcription still completes (Buzz `27b4213`); the viewer can export later.
 - Source: `buzz/transcriber/file_transcriber.py:56-70,185-239`, `buzz/transcriber/transcriber.py:228-265`.
 
 ### F-029 — Task persistence
@@ -95,7 +95,7 @@ All tasks + segments in SQLite (`user_data_dir("Buzz")/Buzz.sqlite`; schema in `
 - Source: `buzz/db/*`, `buzz/schema.sql`.
 
 ### F-030 — Folder watch
-Preferences tab: enable, input folder, output folder, delete-processed-files, plus a full embedded options form for auto tasks. Recursive `QFileSystemWatcher`; new media auto-queued as `FOLDER_WATCH` tasks; skips hidden/temp/`_speech.mp3`/seen (size+mtime)/queued files; mirrors subdir structure into output folder; optional delete or move of source after completion.
+Preferences tab: enable, input folder, output folder, delete-processed-files, plus a full embedded options form for auto tasks, including Identify speakers and merge-speaker-sentences. Recursive `QFileSystemWatcher`; new media auto-queued as `FOLDER_WATCH` tasks; skips hidden/temp/`_speech.mp3`/seen (size+mtime)/queued files; mirrors subdir structure into output folder; optional delete or move of source after completion.
 - **Analysis correction (M7 spec §3.5, applied in the matrix by M7 Task 9):** the Phase-1 parity matrix gave this row the verification method `unit + cli-int`. That was a doc error, not a scope decision — **folder watch is a GUI-only feature in Buzz and in humm alike**: `buzz/cli.py` contains no folder-watch surface of any kind (verified by reading it, zero references to the watcher, its settings, or the `FOLDER_WATCH` task source), and humm's CLI likewise never constructs one (`humm-cli/src/run.rs`'s single `OutputSpec` sets `source_disposition: None` explicitly). No `cli-int` test could ever have exercised this feature, so the method was corrected to **`unit + gui-int`**, and both halves have since run and passed (`humm_gui::folder_watch`'s unit suite + `crates/humm-gui/tests/folder_watch_int.rs`). This inventory carries no verification-method lines of its own — the correction lives in `PARITY_MATRIX.md`'s F-030 row; it is recorded here so the reason survives next to the feature it describes.
 - Source: `buzz/widgets/transcription_task_folder_watcher.py`, `buzz/widgets/preferences_dialog/folder_watch_preferences_widget.py`, `buzz/transcriber/file_transcriber.py:155-170`.
 
@@ -166,11 +166,11 @@ While recording: presentation bar (open big-text window, size 10-100 pt, Light/D
 ## E. Transcript viewer
 
 ### F-080 — Viewer window
-Open from table (double-click/Return/toolbar). Title = file name. View modes: Timestamps (segment table + player), Text (paragraphs, gap-split), Translation (Ctrl+E/T/L). Splitter + geometry persisted per media kind.
+Open from table (double-click/Return/toolbar). Title = file name. View modes: Timestamps (segment table + player), Text (paragraphs, gap-split), Translation (Ctrl+E/T/L), Speakers (grouped speaker turns, filter by speaker or Unassigned; enabled when any segment stores a speaker). Splitter + geometry persisted per media kind.
 - Source: `buzz/widgets/transcription_viewer/transcription_viewer_widget.py`.
 
 ### F-081 — Segment editing
-Editable Start/End (HH:MM:SS.mmm delegate, +/- = ±500 ms, neighbor-overlap clamping) and Text/Translation (word-wrap editor); edits persist to DB immediately.
+Editable Start/End (HH:MM:SS.mmm delegate, +/- = ±500 ms, neighbor-overlap clamping) and Text/Translation (word-wrap editor); when the transcript has speakers, an editable Speaker column; edits persist to DB immediately.
 - Source: `buzz/widgets/transcription_viewer/transcription_segments_editor_widget.py`.
 
 ### F-082 — Search
@@ -182,7 +182,7 @@ Audio: sounddevice engine (fallback QMediaPlayer), scrubber, persisted playback 
 - Source: `buzz/widgets/transcription_viewer/audio_player.py`, `buzz/widgets/video_player.py`, `buzz/ffmpeg_video_player.py`, `buzz/sounddevice_player.py`.
 
 ### F-084 — Export from viewer
-Menu: {TXT,SRT,VTT} × {Text, Translation} (translation entries appear once translations exist) → save dialog → same writers as F-028. DOCX via plugin (F-113).
+Menu: {TXT,SRT,VTT} × {Text, Translation} (translation entries appear once translations exist) → save dialog → same writers as F-028. DOCX via plugin (F-113). When any segment has a speaker, Export also offers DOCX – Speakers and asks whether to include timestamps.
 - Source: `buzz/widgets/transcription_viewer/export_transcription_menu.py`.
 
 ### F-085 — Translate (post-hoc)
@@ -194,7 +194,7 @@ Resizer window: create-new-vs-in-place; extend end times (default +0.2 s); witho
 - Source: `buzz/widgets/transcription_viewer/transcription_resizer_widget.py`, `buzz/plugins/transcript_resizer/plugin.py`.
 
 ### F-087 — Speaker identification
-Viewer button (hidden on Intel macOS): Step 1 diarization, Step 2 name speakers (play sample per speaker, merge-sentences option) → labels written into segments.
+Viewer button (hidden on Intel macOS): Step 1 diarization, Step 2 name speakers (play sample per speaker, merge-sentences option) → speaker stored on each segment (`speaker` column); `"{speaker}: "` is prefixed only when rendering or exporting. Save replaces the open transcript by default; “Save as new recording” is optional and persisted, default off.
 
 **Buzz `main`:** NeMo MSDD (optional `--speaker-count`) or Sortformer via `--speaker-diarizer`, plus ctc-forced-aligner word alignment and punctuation-based realignment (`whisper_diarization` / related submodules). Folder-watch prefs also expose identify / diarizer / count / merge-speaker-sentences (`2216597`).
 
@@ -206,7 +206,7 @@ Viewer button (hidden on Intel macOS): Step 1 diarization, Step 2 name speakers 
 ## F. Preferences
 
 ### F-100 — General tab
-UI language (restart hint), font size 8-32 (live), OpenAI key (keyring, Test button), custom base URL, API model, default export filename template, live-export enable/folder/mode, Reduce GPU RAM (int8), Disable GPU.
+UI language (restart hint), font size 8-32 (live), Minimize to system tray (hidden on Wayland), Close to system tray, OpenAI key (keyring, Test button), custom base URL, API model, default export filename template, live-export enable/folder/mode, Reduce GPU RAM (int8), Disable GPU, Prevent system sleep while transcriptions are queued (default on; Linux is a no-op).
 - Source: `buzz/widgets/preferences_dialog/general_preferences_widget.py`.
 
 ### F-101 — Models tab → F-044. Shortcuts tab → F-005. Folder Watch tab → F-030.
@@ -227,7 +227,7 @@ Folder-per-plugin with `plugin.py` (`BuzzPlugin` subclass); hooks `before_transc
 | F-112 | deep_filter_net | before_transcription | DeepFilterNet3 noise reduction pre-pass (pip dep `deepfilternet`) |
 | F-113 | export_docx | on_complete | DOCX export |
 | F-114 | enhanced_language_detection | before_transcription | improved language detection |
-| F-115 | skip_already_transcribed | check_skip | skip files already in DB |
+| F-115 | skip_already_transcribed | check_skip | skip files already in DB; WebVTT cues may omit hours (`00:00.000 --> 00:12.480`) |
 | F-116 | transcript_resizer | on_complete | auto-resize segments after completion |
 - Source: `buzz/plugins/<name>/plugin.py`.
 - **Verification-method note (M8).** All six are ported as *native features*, not as a plugin runtime (ADR-010 resolved Q-4 that way), so the matrix rows that were parked on the placeholder method `per-strategy` get real methods once their strategy is settled. F-112 and F-114 moved `per-strategy` → **`unit + contract`** (M8 design spec §9): unit tests for the gating/model-selection/write-back logic, plus a `#[ignore]` contract test against the real external — real DeepFilterNet inference on an ffmpeg-built noisy fixture (`HUMM_DFN_CONTRACT=1`) and a real ggml model detecting French (F-114). F-110/F-111/F-113/F-115/F-116 keep the methods their own rows state.

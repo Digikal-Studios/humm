@@ -652,3 +652,34 @@ recording-copy-button = Kopiér
 recording-copy-tooltip = Kopiér transkription til udklipsholder
 recording-copy-copied = Kopieret!
 recording-copy-nothing = Intet at kopiere!
+
+## Buzz feature-gap strings
+options-identify-speakers = Identificer talere
+options-merge-speaker-sentences = Sammenflet talerens sætninger
+prefs-general-close-to-tray = Luk til systembakken
+prefs-general-minimize-to-tray = Minimer til systembakken
+prefs-general-prevent-sleep = Forhindr systemet i at gå i dvale, når der er transkriptioner i køen
+speaker-id-save-as-new = Gem som ny optagelse
+tray-quit = Afslut
+viewer-col-speaker = Taler
+viewer-export-speakers-docx = DOCX – Talere
+viewer-export-speakers-timestamps = Medtag tidsstempler for hver talertur?
+viewer-mode-speakers = Talere
+viewer-speaker-all = Alle talere
+viewer-speaker-filter-label = Taler:
+viewer-speaker-none = Ingen segmenter for denne taler.
+viewer-speaker-unassigned = Ikke tildelt
+dialog-yes = Ja
+dialog-no = Nej
+options-identify-speakers-tooltip = Identificer talere efter transskriptionen, og tilføj taler-etiketter til de eksporterede transskriptioner. Transskriptionen vil tage længere tid.
+prefs-general-close-to-tray-tooltip = Hold humm kørende, når hovedvinduet lukkes. Brug Afslut i bakkemenuen for at afslutte.
+tray-show = Vis humm
+tray-title = humm
+
+options-backend-gigaam = GigaAM
+prefs-postproc-reexport-title = Re-export after editing
+prefs-postproc-reexport-enable = Enable Re-export after editing
+prefs-postproc-reexport-file-name = File name
+prefs-postproc-gigaam-title = GigaAM speech recognition
+prefs-postproc-gigaam-enable = Enable GigaAM speech recognition
+prefs-postproc-gigaam-threads = CPU threads

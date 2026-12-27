@@ -390,6 +390,12 @@ pub struct GeneralTabState {
     /// Cookie file for URL downloads (`settings.downloads.cookie_file`).
     /// Empty clears it. `HUMM_DOWNLOAD_COOKIEFILE` still wins at fetch time.
     pub cookie_buffer: String,
+    /// Prevent sleep while queued.
+    pub prevent_sleep: bool,
+    /// Minimize to tray.
+    pub minimize_to_tray: bool,
+    /// Close to tray.
+    pub close_to_tray: bool,
 }
 
 impl GeneralTabState {
@@ -436,6 +442,9 @@ impl GeneralTabState {
                 .as_ref()
                 .map(|path| path.display().to_string())
                 .unwrap_or_default(),
+            prevent_sleep: settings.ui.prevent_sleep_while_transcribing,
+            minimize_to_tray: settings.ui.minimize_to_tray,
+            close_to_tray: settings.ui.close_to_tray,
         }
     }
 }
@@ -745,6 +754,36 @@ pub fn ui(
         }
     });
 
+    // Buzz places tray checkboxes immediately after Font Size
+    // (`general_preferences_widget.py:106-133`). Minimize is hidden on Wayland.
+    if !cfg!(target_os = "linux") || std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        ui.horizontal(|ui| {
+            let mut minimize = state.minimize_to_tray;
+            if ui
+                .checkbox(&mut minimize, tr("prefs-general-minimize-to-tray"))
+                .changed()
+            {
+                state.minimize_to_tray = minimize;
+                persist_ui(settings, settings_path, true, |ui_settings| {
+                    ui_settings.minimize_to_tray = minimize;
+                });
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        let mut close_to_tray = state.close_to_tray;
+        if ui
+            .checkbox(&mut close_to_tray, tr("prefs-general-close-to-tray"))
+            .on_hover_text(tr("prefs-general-close-to-tray-tooltip"))
+            .changed()
+        {
+            state.close_to_tray = close_to_tray;
+            persist_ui(settings, settings_path, true, |ui_settings| {
+                ui_settings.close_to_tray = close_to_tray;
+            });
+        }
+    });
+
     // 3-5. The existing OpenAI block, unchanged in place.
     let key_response = secret_field::masked_field_row(
         ui,
@@ -852,6 +891,18 @@ pub fn ui(
             commit_force_cpu(state, settings, settings_path);
         }
     });
+    ui.horizontal(|ui| {
+        let mut prevent_sleep = state.prevent_sleep;
+        if ui
+            .checkbox(&mut prevent_sleep, tr("prefs-general-prevent-sleep"))
+            .changed()
+        {
+            state.prevent_sleep = prevent_sleep;
+            persist_ui(settings, settings_path, true, |ui_settings| {
+                ui_settings.prevent_sleep_while_transcribing = prevent_sleep;
+            });
+        }
+    });
 
     if let Some(modal) = &state.modal {
         let (title, body) = modal_title_and_body(modal);
@@ -923,6 +974,9 @@ mod tests {
             export_template_buffer: String::new(),
             force_cpu: false,
             cookie_buffer: String::new(),
+            prevent_sleep: true,
+            minimize_to_tray: false,
+            close_to_tray: false,
         }
     }
 

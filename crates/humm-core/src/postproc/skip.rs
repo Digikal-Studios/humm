@@ -302,12 +302,13 @@ fn srt_timestamp_regex() -> &'static Regex {
     })
 }
 
-/// VTT timestamp line pattern (`plugin.py:144-146`): dot decimal separator.
-/// Anchored the same way as [`srt_timestamp_regex`].
+/// VTT timestamp line pattern (`plugin.py` `_parse_vtt`): hours-minutes-seconds
+/// or minutes-seconds without hours (`00:00.000`). Anchored the same way as
+/// [`srt_timestamp_regex`]. Buzz `67db33e`.
 fn vtt_timestamp_regex() -> &'static Regex {
     static REGEX: OnceLock<Regex> = OnceLock::new();
     REGEX.get_or_init(|| {
-        Regex::new(r"^(\d+:\d+:\d+\.\d+) --> (\d+:\d+:\d+\.\d+)")
+        Regex::new(r"^(\d+:\d+:\d+\.\d+|[0-5]\d:[0-5]\d\.\d{3}) --> (\d+:\d+:\d+\.\d+|[0-5]\d:[0-5]\d\.\d{3})")
             .expect("VTT timestamp regex is a static literal")
     })
 }
@@ -372,18 +373,27 @@ fn parse_vtt(text: &str) -> Vec<Segment> {
     segments
 }
 
-/// `h:m:s.frac` → milliseconds, Buzz's `_ts_to_ms`:
-/// `round((h*3600 + m*60 + s) * 1000)`. Python `round` is half-to-even.
+/// `h:m:s.frac` or `m:s.frac` → milliseconds, Buzz's `_ts_to_ms`:
+/// a two-part stamp inserts a leading `0` hour, then
+/// `round((h*3600 + m*60 + s) * 1000)`. Hours and minutes are integers;
+/// seconds are a float. Python `round` is half-to-even.
 fn ts_to_ms(ts: &str) -> Option<i64> {
-    let mut parts = ts.split(':');
-    let h: f64 = parts.next()?.parse().ok()?;
-    let m: f64 = parts.next()?.parse().ok()?;
-    let s: f64 = parts.next()?.parse().ok()?;
-    if parts.next().is_some() {
-        return None;
-    }
+    let parts: Vec<&str> = ts.split(':').collect();
+    let (hours, minutes, seconds) = match parts.as_slice() {
+        [minutes, seconds] => (
+            0,
+            minutes.parse::<i64>().ok()?,
+            seconds.parse::<f64>().ok()?,
+        ),
+        [hours, minutes, seconds] => (
+            hours.parse::<i64>().ok()?,
+            minutes.parse::<i64>().ok()?,
+            seconds.parse::<f64>().ok()?,
+        ),
+        _ => return None,
+    };
     Some(crate::resize::round_half_even(
-        (h * 3600.0 + m * 60.0 + s) * 1000.0,
+        (hours as f64 * 3600.0 + minutes as f64 * 60.0 + seconds) * 1000.0,
     ))
 }
 
@@ -804,6 +814,22 @@ mod tests {
         assert_eq!(
             segments,
             vec![seg(0, 1500, "hello"), seg(1500, 3000, "world")]
+        );
+    }
+
+    #[test]
+    fn vtt_reads_timestamps_without_hours() {
+        // Buzz `test_sat_reads_vtt_timestamps_without_hours` (`67db33e`).
+        let text = "WEBVTT\n\n\
+                     00:00.000 --> 00:12.480\nFirst line.\n\n\
+                     59:59.500 --> 01:00:01.000\nSecond line.\n";
+        let segments = parse_vtt(text);
+        assert_eq!(
+            segments,
+            vec![
+                seg(0, 12_480, "First line."),
+                seg(3_599_500, 3_601_000, "Second line.")
+            ]
         );
     }
 

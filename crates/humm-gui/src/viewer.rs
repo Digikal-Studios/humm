@@ -116,6 +116,9 @@ pub enum ViewMode {
     /// Read-only space-joined translation text (visible only when the
     /// transcript has translations).
     Translation,
+    /// Grouped speaker transcript (enabled only when the transcript has
+    /// speakers). Buzz `ViewMode.SPEAKERS`.
+    Speakers,
 }
 
 /// The audio/video player's lifecycle (F-083, spec §2.5). The media is decoded
@@ -228,6 +231,8 @@ pub enum EditCol {
     Text,
     /// The translated text.
     Translation,
+    /// The speaker label.
+    Speaker,
 }
 
 impl EditCol {
@@ -237,7 +242,7 @@ impl EditCol {
         match self {
             EditCol::Start => Some(Field::Start),
             EditCol::End => Some(Field::End),
-            EditCol::Text | EditCol::Translation => None,
+            EditCol::Text | EditCol::Translation | EditCol::Speaker => None,
         }
     }
 
@@ -527,6 +532,12 @@ pub struct ViewerVm {
     /// Translation view/column/export entries. Recomputed when a translation
     /// cell edit lands (Task 8+).
     pub has_translations: bool,
+    /// Whether any segment carries a non-blank speaker — gates the Speakers
+    /// view, the Speaker column, and DOCX – Speakers.
+    pub has_speakers: bool,
+    /// Speakers-view filter: `None` is all speakers, `Some("")` is
+    /// Unassigned, `Some(name)` is one speaker. Buzz `speaker_filter_combo`.
+    pub speaker_filter: Option<String>,
     /// The active view mode.
     pub mode: ViewMode,
     /// Cached display text for [`ViewMode::Text`]/[`ViewMode::Translation`],
@@ -679,6 +690,11 @@ pub struct ViewerVm {
     /// never rendered verbatim" shape `Self::unsaved` uses. Cleared by the
     /// next export attempt, success or failure.
     pub export_error: bool,
+    /// Whether the DOCX – Speakers timestamps question is open.
+    pub speaker_docx_prompt: bool,
+    /// Whether any segment was edited since the viewer opened. Re-export
+    /// after editing uses this (Buzz `on_viewer_closed` `modified`).
+    pub modified: bool,
     /// The Translate gate modal armed this frame (F-085, design spec §7.3),
     /// or `None`. `views/viewer.rs` renders whichever variant is `Some`.
     pub translate_modal: Option<TranslateModal>,
@@ -756,6 +772,7 @@ impl ViewerVm {
         let file = deps.store.get_task(&id)?.and_then(|task| task.file);
         let title = file.as_deref().map(file_basename).unwrap_or_default();
         let has_translations = rows.iter().any(|row| !row.translation.trim().is_empty());
+        let has_speakers = rows.iter().any(|row| !row.speaker.trim().is_empty());
         let playback_rate = settings.viewer.playback_rate;
         let row_index = row_index_for(&rows);
         Ok(ViewerVm {
@@ -764,6 +781,8 @@ impl ViewerVm {
             rows,
             row_index,
             has_translations,
+            has_speakers,
+            speaker_filter: None,
             mode: ViewMode::Timestamps,
             text_body: String::new(),
             close_requested: false,
@@ -804,6 +823,8 @@ impl ViewerVm {
             search: SearchState::new(settings.viewer.find_widget_visible),
             export_flash: None,
             export_error: false,
+            speaker_docx_prompt: false,
+            modified: false,
             translate_modal: None,
             translate_control: None,
             translate_rx: None,
@@ -829,6 +850,7 @@ impl ViewerVm {
     #[doc(hidden)]
     pub fn for_bench(rows: Vec<SegmentRow>) -> Self {
         let has_translations = rows.iter().any(|row| !row.translation.trim().is_empty());
+        let has_speakers = rows.iter().any(|row| !row.speaker.trim().is_empty());
         let row_index = row_index_for(&rows);
         ViewerVm {
             id: TranscriptionId::new(),
@@ -836,6 +858,8 @@ impl ViewerVm {
             rows,
             row_index,
             has_translations,
+            has_speakers,
+            speaker_filter: None,
             mode: ViewMode::Timestamps,
             text_body: String::new(),
             close_requested: false,
@@ -876,6 +900,8 @@ impl ViewerVm {
             search: SearchState::new(false),
             export_flash: None,
             export_error: false,
+            speaker_docx_prompt: false,
+            modified: false,
             translate_modal: None,
             translate_control: None,
             translate_rx: None,
@@ -908,6 +934,7 @@ impl ViewerVm {
         match store.get_segment_rows(self.id) {
             Ok(rows) => {
                 self.has_translations = rows.iter().any(|row| !row.translation.trim().is_empty());
+                self.has_speakers = rows.iter().any(|row| !row.speaker.trim().is_empty());
                 self.row_index = row_index_for(&rows);
                 self.rows = rows;
                 self.selected = None;
@@ -917,6 +944,9 @@ impl ViewerVm {
                 // "unsaved" state from before this reload no longer applies.
                 self.unsaved = false;
                 if self.mode == ViewMode::Translation && !self.has_translations {
+                    self.mode = ViewMode::Timestamps;
+                }
+                if self.mode == ViewMode::Speakers && !self.has_speakers {
                     self.mode = ViewMode::Timestamps;
                 }
                 self.refresh_text_body();
@@ -935,6 +965,9 @@ impl ViewerVm {
     /// ⌘L shortcut is also gated at the call site, so this guard is defensive.
     pub fn set_mode(&mut self, mode: ViewMode) {
         if mode == ViewMode::Translation && !self.has_translations {
+            return;
+        }
+        if mode == ViewMode::Speakers && !self.has_speakers {
             return;
         }
         self.mode = mode;
@@ -956,7 +989,7 @@ impl ViewerVm {
     /// rows directly), so it clears the cache.
     fn refresh_text_body(&mut self) {
         self.text_body = match self.mode {
-            ViewMode::Timestamps => String::new(),
+            ViewMode::Timestamps | ViewMode::Speakers => String::new(),
             ViewMode::Text => {
                 text_view::text_mode_text(&self.segments(), text_view::paragraph_split_from_env())
             }
@@ -1008,7 +1041,7 @@ impl ViewerVm {
                     .collect();
                 SearchResults::Rows(search_rows(&rows, self.has_translations, &query))
             }
-            ViewMode::Text | ViewMode::Translation => {
+            ViewMode::Text | ViewMode::Translation | ViewMode::Speakers => {
                 SearchResults::Text(search_text(&self.text_body, &query))
             }
         };
@@ -1117,6 +1150,7 @@ impl ViewerVm {
             (row.id, row.start, row.end)
         };
         self.saved_neighbor_adjusted = neighbor_idx.is_some();
+        self.modified = true;
         let mut ok = self.write_times(deps, edited_id, edited_start, edited_end);
         if let Some(neighbor_idx) = neighbor_idx {
             let (neighbor_id, neighbor_start, neighbor_end) = {
@@ -1171,9 +1205,19 @@ impl ViewerVm {
                 }
                 self.write_result(deps.store.update_segment_translation(id, &text))
             }
+            EditCol::Speaker => {
+                let speaker = text.trim().to_string();
+                self.rows[idx].speaker = speaker.clone();
+                self.has_speakers = self.rows.iter().any(|row| !row.speaker.trim().is_empty());
+                if self.mode == ViewMode::Speakers && !self.has_speakers {
+                    self.mode = ViewMode::Timestamps;
+                }
+                self.write_result(deps.store.update_segment_speaker(id, &speaker))
+            }
             EditCol::Start | EditCol::End => return,
         };
         self.saved_neighbor_adjusted = false;
+        self.modified = true;
         self.record_save(ok);
     }
 
@@ -2046,6 +2090,7 @@ mod tests {
                 llm: None,
                 extract_speech: false,
                 identify_speakers: false,
+                merge_speaker_sentences: true,
             },
             output: OutputSpec::default(),
         }

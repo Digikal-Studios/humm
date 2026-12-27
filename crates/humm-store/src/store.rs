@@ -1028,6 +1028,7 @@ impl SqliteStore {
             // every feature it predates off rather than reading it back.
             extract_speech: false,
             identify_speakers: false,
+            merge_speaker_sentences: true,
         };
 
         // Tolerant, comma-split (Buzz's own restart splits on `','` and
@@ -1152,6 +1153,18 @@ impl SqliteStore {
         conn.execute(
             "UPDATE transcription_segment SET translation = ?1 WHERE id = ?2",
             params![translation, seg],
+        )
+        .map_err(query_error)?;
+        Ok(())
+    }
+
+    /// Updates one segment row's `speaker` in place. See
+    /// [`Self::update_segment_times`] for the `seg` id contract.
+    pub fn update_segment_speaker(&self, seg: i64, speaker: &str) -> Result<(), StoreError> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE transcription_segment SET speaker = ?1 WHERE id = ?2",
+            params![speaker, seg],
         )
         .map_err(query_error)?;
         Ok(())
@@ -1801,6 +1814,7 @@ mod tests {
                 llm: None,
                 extract_speech: false,
                 identify_speakers: false,
+                merge_speaker_sentences: true,
             },
             output: OutputSpec {
                 formats: [OutputFormat::Txt, OutputFormat::Srt].into_iter().collect(),
@@ -3480,6 +3494,7 @@ mod tests {
             llm: None,
             extract_speech: false,
             identify_speakers: false,
+            merge_speaker_sentences: true,
         }
     }
 

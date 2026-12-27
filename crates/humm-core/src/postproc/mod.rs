@@ -8,6 +8,7 @@
 pub mod auto_resize;
 pub mod docx;
 pub mod langdetect;
+pub mod reexport;
 pub mod skip;
 pub mod summary;
 

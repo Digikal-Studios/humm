@@ -377,13 +377,19 @@ pub(crate) fn run_file_job_with_relocation(
         };
         // Failure keeps `segments` unlabeled (`identify_with_diarizer`).
         // Only cancellation comes back as an error.
-        segments = crate::diarize::identify_with_diarizer(&segments, &pcm, diarizer, cancel)
-            .map_err(|err| match err {
-                crate::diarize::DiarizeError::Canceled => CoreError::Canceled,
-                other => CoreError::Engine(crate::error::EngineError::Inference {
-                    detail: other.to_string(),
-                }),
-            })?;
+        segments = crate::diarize::identify_with_diarizer(
+            &segments,
+            &pcm,
+            diarizer,
+            cancel,
+            job.options.merge_speaker_sentences,
+        )
+        .map_err(|err| match err {
+            crate::diarize::DiarizeError::Canceled => CoreError::Canceled,
+            other => CoreError::Engine(crate::error::EngineError::Inference {
+                detail: other.to_string(),
+            }),
+        })?;
     }
 
     // F-030: folder-watch source disposition runs before export, where Buzz
@@ -426,30 +432,17 @@ pub(crate) fn run_file_job_with_relocation(
             job.display_name.as_deref(),
         );
 
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
+        // Buzz `27b4213`: a failed TXT/SRT/VTT write is logged and the
+        // transcription still completes, because the viewer can export later.
+        if let Err(err) =
+            write_completion_export(&path, *format, &segments, job.output.paragraph_split)
         {
-            std::fs::create_dir_all(parent).map_err(|source| ExportError::Io {
-                path: path.clone(),
-                source,
-            })?;
+            log::error!(
+                "Failed to export transcription to {}: {err}",
+                path.display()
+            );
+            continue;
         }
-
-        let mut file = std::fs::File::create(&path).map_err(|source| ExportError::Io {
-            path: path.clone(),
-            source,
-        })?;
-        write_format(
-            *format,
-            &segments,
-            TextKey::Text,
-            job.output.paragraph_split,
-            &mut file,
-        )
-        .map_err(|source| ExportError::Io {
-            path: path.clone(),
-            source,
-        })?;
 
         written.push(path);
     }
@@ -459,6 +452,38 @@ pub(crate) fn run_file_job_with_relocation(
         written,
         input_path,
     })
+}
+
+/// Writes one completion export. Directory creation, file create, and the
+/// format writer all surface as [`ExportError`] so the caller can log and
+/// keep the completed transcription (Buzz `file_transcriber.py` try/except
+/// around `write_output`).
+fn write_completion_export(
+    path: &Path,
+    format: crate::domain::OutputFormat,
+    segments: &[Segment],
+    paragraph_split: crate::domain::Millis,
+) -> Result<(), ExportError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|source| ExportError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
+
+    let mut file = std::fs::File::create(path).map_err(|source| ExportError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    write_format(format, segments, TextKey::Text, paragraph_split, &mut file).map_err(
+        |source| ExportError::Io {
+            path: path.to_path_buf(),
+            source,
+        },
+    )?;
+    Ok(())
 }
 
 /// Executes one folder-watch source disposition (F-030) before export, the
@@ -1539,7 +1564,7 @@ mod tests {
     }
 
     #[test]
-    fn folder_watch_move_is_recorded_when_export_is_canceled() {
+    fn folder_watch_move_is_recorded_when_export_fails() {
         let tmp = tempfile::tempdir().unwrap();
         let input_dir = tmp.path().join("in");
         let output_dir = tmp.path().join("out");
@@ -1564,7 +1589,7 @@ mod tests {
         let mut observer = NullSink;
         let cancel = CancelToken::new();
         let mut relocated = None;
-        let err = run_file_job_with_relocation(
+        let outcome = run_file_job_with_relocation(
             &job,
             &job.input,
             None,
@@ -1578,11 +1603,55 @@ mod tests {
             None,
             &mut relocated,
         )
-        .expect_err("export fails after the move");
-        assert!(matches!(err, CoreError::Export(_)));
+        .expect("a failed completion export still completes the transcription");
+        assert!(
+            outcome.written.is_empty(),
+            "the blocked export path must not be reported as written"
+        );
+        assert!(
+            !outcome.segments.is_empty(),
+            "the transcript is kept when export fails"
+        );
         let moved = output_dir.join("input.mp3");
         assert!(moved.is_file(), "the source was already moved");
         assert_eq!(relocated.as_deref(), Some(moved.as_path()));
+        assert_eq!(outcome.input_path, moved);
+    }
+
+    #[test]
+    fn failed_completion_export_keeps_the_transcript() {
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("clip.mp3");
+        touch(&input);
+        let formats: BTreeSet<OutputFormat> = [OutputFormat::Txt].into_iter().collect();
+        let mut job = job_with(input.clone(), formats, Some(tmp.path().to_path_buf()), None);
+        job.output.file_name_template = Some("blocked".to_string());
+        std::fs::create_dir(tmp.path().join("blocked.txt")).unwrap();
+
+        let decoder = FakeDecoder::new(Pcm::new(vec![0.0; 16_000]));
+        let prober = prober_with_audio();
+        let mut engine = FakeEngine {
+            behavior: EngineBehavior::EmitFixtureSegments,
+        };
+        let mut observer = NullSink;
+        let cancel = CancelToken::new();
+
+        let outcome = run_file_job(
+            &job,
+            &job.input,
+            None,
+            &EngineTuning::default(),
+            &decoder,
+            &prober,
+            &mut engine,
+            &mut observer,
+            &cancel,
+            None,
+            None,
+        )
+        .expect("export I/O failure must not fail the job");
+        assert!(outcome.written.is_empty());
+        assert_eq!(outcome.segments.len(), 2);
     }
 
     #[test]

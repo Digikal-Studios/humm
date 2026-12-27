@@ -759,6 +759,7 @@ fn model_text_from_spec(model: &ModelSpec) -> String {
         None if model.backend == humm_core::domain::Backend::OpenAiApi => {
             "OpenAI Whisper API".to_string()
         }
+        None if model.backend == humm_core::domain::Backend::GigaAm => "GigaAM".to_string(),
         None => format!("Whisper.cpp ({})", model.size.as_str()),
     }
 }
@@ -846,6 +847,7 @@ mod tests {
                 llm: None,
                 extract_speech: false,
                 identify_speakers: false,
+                merge_speaker_sentences: true,
             },
             output: OutputSpec::default(),
         }

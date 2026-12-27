@@ -62,6 +62,13 @@ pub fn toolbar_menu(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) {
                 }
             }
         }
+        ui.separator();
+        ui.add_enabled_ui(vm.has_speakers, |ui| {
+            if ui.button(tr("viewer-export-speakers-docx")).clicked() {
+                export_speakers_docx(vm, deps);
+                ui.close();
+            }
+        });
     });
 }
 
@@ -196,6 +203,71 @@ fn export_entry(vm: &mut ViewerVm, deps: &ViewerDeps, format: OutputFormat, key:
         }
         Err(err) => {
             log::warn!("viewer export: could not write {}: {err}", chosen.display());
+            vm.export_flash = None;
+            vm.export_error = true;
+        }
+    }
+}
+
+/// Buzz `export_speakers_docx`: ask whether to include timestamps, then write
+/// the grouped speaker document.
+fn export_speakers_docx(vm: &mut ViewerVm, _deps: &ViewerDeps) {
+    if !vm.has_speakers {
+        return;
+    }
+    vm.speaker_docx_prompt = true;
+}
+
+/// Completes a pending DOCX – Speakers export after the timestamps question.
+pub fn finish_speaker_docx_export(vm: &mut ViewerVm, deps: &ViewerDeps, include_timestamps: bool) {
+    vm.speaker_docx_prompt = false;
+    let Some(file) = vm.file.clone() else {
+        log::warn!(
+            "viewer speaker docx: transcript {} has no input file, cannot export",
+            vm.id
+        );
+        return;
+    };
+    let title = vm.title.clone();
+    let stem = humm_core::export::safe_filename_component(&title);
+    let default_path = file
+        .parent()
+        .unwrap_or_else(|| Path::new(""))
+        .join(format!("{stem}_speakers.docx"));
+    let Some(mut chosen) = deps.dialogs.save_file(
+        &tr("viewer-export-dialog-title"),
+        &default_path,
+        "Word documents",
+        "docx",
+    ) else {
+        return;
+    };
+    if chosen
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_none_or(|ext| !ext.eq_ignore_ascii_case("docx"))
+    {
+        chosen.set_extension("docx");
+    }
+    let segments = vm.segments();
+    match std::fs::File::create(&chosen).and_then(|file| {
+        humm_core::export::docx::write_speaker_docx(
+            file,
+            &title,
+            &segments,
+            include_timestamps,
+            &tr("viewer-speaker-unassigned"),
+        )
+    }) {
+        Ok(()) => {
+            vm.export_error = false;
+            vm.export_flash = Some((Instant::now(), chosen));
+        }
+        Err(err) => {
+            log::warn!(
+                "viewer speaker docx: could not write {}: {err}",
+                chosen.display()
+            );
             vm.export_flash = None;
             vm.export_error = true;
         }
@@ -339,6 +411,7 @@ mod tests {
                 llm: None,
                 extract_speech: false,
                 identify_speakers: false,
+                merge_speaker_sentences: true,
             },
             output: OutputSpec::default(),
         }

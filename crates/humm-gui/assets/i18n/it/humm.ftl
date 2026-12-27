@@ -674,3 +674,34 @@ recording-copy-button = Copia
 recording-copy-tooltip = Copia la trascrizione negli appunti
 recording-copy-copied = Copiato!
 recording-copy-nothing = Nessun testo da copiare!
+
+## Buzz feature-gap strings
+options-identify-speakers = Identificare i parlanti
+options-merge-speaker-sentences = Unisci le frasi del parlante
+prefs-general-close-to-tray = Chiudi nell'area di notifica
+prefs-general-minimize-to-tray = Riduci a icona nell'area di notifica
+prefs-general-prevent-sleep = Impedisci la sospensione del sistema mentre ci sono trascrizioni in coda
+speaker-id-save-as-new = Salva come nuova registrazione
+tray-quit = Esci
+viewer-col-speaker = Parlante
+viewer-export-speakers-docx = DOCX – Parlanti
+viewer-export-speakers-timestamps = Includere i timestamp per ogni turno di parola?
+viewer-mode-speakers = Parlanti
+viewer-speaker-all = Tutti i parlanti
+viewer-speaker-filter-label = Parlante:
+viewer-speaker-none = Nessun segmento per questo parlante.
+viewer-speaker-unassigned = Non assegnato
+dialog-yes = Sì
+dialog-no = No
+options-identify-speakers-tooltip = Identifica i parlanti dopo la trascrizione e aggiunge le etichette dei parlanti alle trascrizioni esportate. La trascrizione richiederà più tempo.
+prefs-general-close-to-tray-tooltip = Mantieni humm in esecuzione quando la finestra principale viene chiusa. Usa Esci nel menu dell'area di notifica per uscire.
+tray-show = Mostra humm
+tray-title = humm
+
+options-backend-gigaam = GigaAM
+prefs-postproc-reexport-title = Re-export after editing
+prefs-postproc-reexport-enable = Enable Re-export after editing
+prefs-postproc-reexport-file-name = File name
+prefs-postproc-gigaam-title = GigaAM speech recognition
+prefs-postproc-gigaam-enable = Enable GigaAM speech recognition
+prefs-postproc-gigaam-threads = CPU threads

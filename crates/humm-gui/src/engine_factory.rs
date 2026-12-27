@@ -168,6 +168,23 @@ impl DownloaderEnsurer {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.models.custom_model_url.clone()
         };
+        if model.backend == Backend::GigaAm {
+            let mut on_bytes = |update: humm_gigaam::GigaAmDownloadProgress| {
+                progress(DownloadProgress {
+                    file: "gigaam".to_string(),
+                    downloaded: update.downloaded,
+                    total: Some(update.total),
+                });
+            };
+            return match humm_gigaam::cached_snapshot(&self.root) {
+                Some(path) => Ok(path),
+                None => match humm_gigaam::download_snapshot(&self.root, &mut on_bytes, cancel) {
+                    Ok(Some(path)) => Ok(path),
+                    Ok(None) => Err(CoreError::Canceled),
+                    Err(detail) => Err(CoreError::Model(ModelError::Unsupported { detail })),
+                },
+            };
+        }
         route_ensure_model(
             backend,
             model,
@@ -227,6 +244,11 @@ fn route_ensure_model(
 ) -> Result<PathBuf, CoreError> {
     if model.backend == Backend::OpenAiApi {
         return Ok(PathBuf::new());
+    }
+    if model.backend == Backend::GigaAm {
+        return Err(CoreError::Model(ModelError::Unsupported {
+            detail: "GigaAM model ensure needs the model root".to_string(),
+        }));
     }
 
     if let Some(repo) = model.hf_repo.as_deref() {
@@ -387,6 +409,33 @@ impl GuiEngineFactory {
             .map(|engine| Box::new(engine) as Box<dyn TranscriptionEngine>)
             .map_err(CoreError::from)
     }
+
+    /// Loads a GigaAM engine from the resolved snapshot directory.
+    fn create_gigaam(
+        &self,
+        resolved: Option<&Path>,
+    ) -> Result<Box<dyn TranscriptionEngine>, CoreError> {
+        let Some(path) = resolved else {
+            return Err(CoreError::Engine(EngineError::ModelLoad {
+                path: PathBuf::from("(no GigaAM snapshot resolved)"),
+                detail: "internal error: GigaAM engine requested without a resolved snapshot"
+                    .to_string(),
+            }));
+        };
+        let (threads, max_segment) = {
+            let guard = self
+                .settings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (
+                guard.postproc.gigaam.cpu_threads,
+                guard.postproc.gigaam.max_segment_seconds,
+            )
+        };
+        humm_gigaam::GigaAmEngine::load(path, None, threads, max_segment)
+            .map(|engine| Box::new(engine) as Box<dyn TranscriptionEngine>)
+            .map_err(CoreError::from)
+    }
 }
 
 /// Resolves an [`OpenAiEngineConfig`] from the keyring key + `[openai]`
@@ -444,6 +493,7 @@ impl EngineFactory for GuiEngineFactory {
         match model.backend {
             Backend::OpenAiApi => self.create_openai(),
             Backend::Whisper => self.create_whisper(resolved),
+            Backend::GigaAm => self.create_gigaam(resolved),
         }
     }
 }

@@ -31,7 +31,7 @@ Every commit must pass the first three. Commit at coherent boundaries; messages 
 
 ## Workspace
 
-`crates/humm-core` (domain library, `#![warn(missing_docs)]`, zero UI deps, no `unsafe`) · `humm-media` (ffmpeg/ffprobe/yt-dlp/demucs subprocess adapters) · `humm-whisper` (whisper-rs FFI; the only crate allowed `unsafe`, documented) · `humm-audio` (cpal+rubato) · `humm-store` (rusqlite+keyring) · `humm-dfn` (M8: DeepFilterNet noise reduction via the pinned `deep_filter`/tract crate; composes `humm-media` for decode/encode) · `humm-diarize` (M8: speaker diarization; the only crate naming `ort`/`speakrs`) · `humm-cli` · `humm-gui` (egui/eframe). Binaries → adapters → core; core imports no adapter.
+`crates/humm-core` (domain library, `#![warn(missing_docs)]`, zero UI deps, no `unsafe`) · `humm-media` (ffmpeg/ffprobe/yt-dlp/demucs subprocess adapters) · `humm-whisper` (whisper-rs FFI; the only crate allowed `unsafe`, documented) · `humm-audio` (cpal+rubato) · `humm-store` (rusqlite+keyring) · `humm-dfn` (M8: DeepFilterNet noise reduction via the pinned `deep_filter`/tract crate; composes `humm-media` for decode/encode) · `humm-diarize` (M8: speaker diarization; names `speakrs` and `ort`) · `humm-gigaam` (GigaAM Multilingual-v2 ONNX engine; names `ort`) · `humm-cli` · `humm-gui` (egui/eframe). Binaries → adapters → core; core imports no adapter.
 
 ## Standing Policy (dependencies & non-Rust boundaries) — binding
 

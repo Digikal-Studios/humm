@@ -249,6 +249,15 @@ pub struct PostprocTabState {
     /// `include_timestamps` checkbox.
     pub docx_include_timestamps: bool,
 
+    /// Re-export after editing enabled.
+    pub reexport_enabled: bool,
+    /// Re-export file name template buffer.
+    pub reexport_file_name_buffer: String,
+    /// GigaAM enabled.
+    pub gigaam_enabled: bool,
+    /// GigaAM CPU threads buffer.
+    pub gigaam_threads_buffer: String,
+
     /// The currently-open modal, if any (the AI Summary key row's own).
     pub modal: Option<PostprocModal>,
 }
@@ -298,6 +307,11 @@ impl PostprocTabState {
             docx_output_folder_buffer: folder_buffer(&settings.export_docx.output_folder),
             docx_include_timestamps: settings.export_docx.include_timestamps,
 
+            reexport_enabled: settings.reexport_after_editing.enabled,
+            reexport_file_name_buffer: settings.reexport_after_editing.file_name.clone(),
+            gigaam_enabled: settings.gigaam.enabled,
+            gigaam_threads_buffer: settings.gigaam.cpu_threads.to_string(),
+
             modal: None,
         }
     }
@@ -338,6 +352,10 @@ impl std::fmt::Debug for PostprocTabState {
             .field("docx_enabled", &self.docx_enabled)
             .field("docx_output_folder_buffer", &self.docx_output_folder_buffer)
             .field("docx_include_timestamps", &self.docx_include_timestamps)
+            .field("reexport_enabled", &self.reexport_enabled)
+            .field("reexport_file_name_buffer", &self.reexport_file_name_buffer)
+            .field("gigaam_enabled", &self.gigaam_enabled)
+            .field("gigaam_threads_buffer", &self.gigaam_threads_buffer)
             .field("modal", &self.modal)
             .finish()
     }
@@ -1000,6 +1018,67 @@ pub fn ui(
                     state.docx_include_timestamps = include_timestamps;
                     commit_docx_include_timestamps(state, settings, settings_path);
                 }
+            });
+        });
+
+    egui::CollapsingHeader::new(tr("prefs-postproc-reexport-title"))
+        .id_salt("humm-prefs-postproc-reexport")
+        .default_open(true)
+        .show(ui, |ui| {
+            let mut enabled = state.reexport_enabled;
+            if ui
+                .checkbox(&mut enabled, tr("prefs-postproc-reexport-enable"))
+                .changed()
+            {
+                state.reexport_enabled = enabled;
+                persist_postproc(settings, settings_path, |p| {
+                    p.reexport_after_editing.enabled = enabled;
+                });
+            }
+            ui.add_enabled_ui(state.reexport_enabled, |ui| {
+                ui.horizontal(|ui| {
+                    let label = ui.label(tr("prefs-postproc-reexport-file-name"));
+                    let response = ui
+                        .text_edit_singleline(&mut state.reexport_file_name_buffer)
+                        .labelled_by(label.id);
+                    if response.lost_focus() {
+                        let value = state.reexport_file_name_buffer.clone();
+                        persist_postproc(settings, settings_path, |p| {
+                            p.reexport_after_editing.file_name = value;
+                        });
+                    }
+                });
+            });
+        });
+
+    egui::CollapsingHeader::new(tr("prefs-postproc-gigaam-title"))
+        .id_salt("humm-prefs-postproc-gigaam")
+        .default_open(true)
+        .show(ui, |ui| {
+            let mut enabled = state.gigaam_enabled;
+            if ui
+                .checkbox(&mut enabled, tr("prefs-postproc-gigaam-enable"))
+                .changed()
+            {
+                state.gigaam_enabled = enabled;
+                persist_postproc(settings, settings_path, |p| p.gigaam.enabled = enabled);
+            }
+            ui.add_enabled_ui(state.gigaam_enabled, |ui| {
+                ui.horizontal(|ui| {
+                    let label = ui.label(tr("prefs-postproc-gigaam-threads"));
+                    let response = ui
+                        .text_edit_singleline(&mut state.gigaam_threads_buffer)
+                        .labelled_by(label.id);
+                    if response.lost_focus()
+                        && let Ok(threads) = state.gigaam_threads_buffer.parse::<u32>()
+                    {
+                        let threads = threads.clamp(1, 64);
+                        state.gigaam_threads_buffer = threads.to_string();
+                        persist_postproc(settings, settings_path, |p| {
+                            p.gigaam.cpu_threads = threads;
+                        });
+                    }
+                });
             });
         });
 
