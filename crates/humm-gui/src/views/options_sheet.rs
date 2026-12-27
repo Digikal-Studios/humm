@@ -611,7 +611,8 @@ fn transcription_options_from_state(
 
 fn gigaam_language(backend: Backend, language: Option<Language>) -> Option<Language> {
     if backend != Backend::GigaAm {
-        return language;
+        // Kyrgyz is a GigaAM-only code. Whisper's language list does not offer it.
+        return language.filter(|language| language.code() != "ky");
     }
     language.filter(|language| humm_gigaam::LANGUAGES.contains(&language.code()))
 }
@@ -892,6 +893,8 @@ pub(crate) fn render_language_combo_for(
 ) {
     if gigaam {
         *language = gigaam_language(Backend::GigaAm, *language);
+    } else {
+        *language = gigaam_language(Backend::Whisper, *language);
     }
     ui.horizontal(|ui| {
         let label = ui.label(tr("options-language-label"));

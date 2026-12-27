@@ -172,12 +172,11 @@ fn download_client() -> reqwest::Client {
     }
 }
 
-fn block_on<T>(future: impl std::future::Future<Output = T>) -> Result<T, String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+fn download_runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|err| err.to_string())?;
-    Ok(runtime.block_on(future))
+        .map_err(|err| err.to_string())
 }
 
 fn snapshot_signature(snapshot: &Path) -> Result<String, String> {
@@ -303,6 +302,13 @@ struct DownloadOnce<'a> {
 }
 
 fn download_once(request: DownloadOnce<'_>) -> Result<String, String> {
+    // One runtime for the whole transfer. Dropping it between `send` and
+    // `chunk` leaves the response body without a driver.
+    let runtime = download_runtime()?;
+    runtime.block_on(download_once_async(request))
+}
+
+async fn download_once_async(request: DownloadOnce<'_>) -> Result<String, String> {
     let DownloadOnce {
         client,
         url,
@@ -318,7 +324,7 @@ fn download_once(request: DownloadOnce<'_>) -> Result<String, String> {
     if offset > 0 {
         request = request.header("Range", format!("bytes={offset}-"));
     }
-    let mut response = block_on(request.send())?.map_err(|err| err.to_string())?;
+    let mut response = request.send().await.map_err(|err| err.to_string())?;
     let status = response.status();
     let mut hasher = Sha256::new();
     let mut file;
@@ -347,7 +353,7 @@ fn download_once(request: DownloadOnce<'_>) -> Result<String, String> {
         if cancel.is_canceled() {
             return Err("canceled".to_string());
         }
-        let Some(chunk) = block_on(response.chunk())?.map_err(|err| err.to_string())? else {
+        let Some(chunk) = response.chunk().await.map_err(|err| err.to_string())? else {
             break;
         };
         file.write_all(&chunk).map_err(|err| err.to_string())?;

@@ -489,8 +489,9 @@ fn render_speaker_editor(ui: &mut egui::Ui, editor: &mut CellEditor, speakers: &
             || input.consume_key(Modifiers::NONE, Key::Tab)
     });
     let mut changed = false;
+    let mut combo_active = false;
     ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt(("speaker-editor", editor.row))
+        let combo = egui::ComboBox::from_id_salt(("speaker-editor", editor.row))
             .selected_text(if editor.buffer.trim().is_empty() {
                 tr("viewer-speaker-unassigned")
             } else {
@@ -517,13 +518,19 @@ fn render_speaker_editor(ui: &mut egui::Ui, editor: &mut CellEditor, speakers: &
                     }
                 }
             });
+        combo_active = combo.response.has_focus()
+            || combo.response.clicked()
+            || combo.inner.is_some()
+            || ui.ctx().any_popup_open();
         let response =
             ui.add(egui::TextEdit::singleline(&mut editor.buffer).desired_width(f32::INFINITY));
         if editor.just_opened {
             response.request_focus();
             editor.just_opened = false;
         }
-        changed |= response.lost_focus();
+        // Opening the combo moves focus off the text field. That is not a
+        // finished edit (Buzz keeps the editable speaker combo open).
+        changed |= response.lost_focus() && !combo_active;
     });
     commit_key || changed
 }
