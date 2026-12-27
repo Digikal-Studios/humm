@@ -489,7 +489,8 @@ fn render_speaker_editor(ui: &mut egui::Ui, editor: &mut CellEditor, speakers: &
             || input.consume_key(Modifiers::NONE, Key::Tab)
     });
     let mut changed = false;
-    let mut combo_active = false;
+    let mut editor_active = false;
+    let opened_now = editor.just_opened;
     ui.horizontal(|ui| {
         let combo = egui::ComboBox::from_id_salt(("speaker-editor", editor.row))
             .selected_text(if editor.buffer.trim().is_empty() {
@@ -518,21 +519,23 @@ fn render_speaker_editor(ui: &mut egui::Ui, editor: &mut CellEditor, speakers: &
                     }
                 }
             });
-        combo_active = combo.response.has_focus()
-            || combo.response.clicked()
-            || combo.inner.is_some()
-            || ui.ctx().any_popup_open();
         let response =
             ui.add(egui::TextEdit::singleline(&mut editor.buffer).desired_width(f32::INFINITY));
-        if editor.just_opened {
+        if opened_now {
             response.request_focus();
             editor.just_opened = false;
         }
-        // Opening the combo moves focus off the text field. That is not a
-        // finished edit (Buzz keeps the editable speaker combo open).
-        changed |= response.lost_focus() && !combo_active;
+        // `lost_focus` fires only on the frame the text field loses focus.
+        // Opening the combo does that, so a later click-away would never
+        // commit if we waited for another lost_focus. Keep the editor open
+        // while the text field, combo, or its popup is active.
+        editor_active = response.has_focus()
+            || combo.response.has_focus()
+            || combo.response.clicked()
+            || combo.inner.is_some()
+            || ui.ctx().any_popup_open();
     });
-    commit_key || changed
+    commit_key || changed || (!opened_now && !editor_active)
 }
 
 fn apply_row_selection(vm: &mut ViewerVm, idx: usize, modifiers: egui::Modifiers) {

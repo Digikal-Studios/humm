@@ -3038,6 +3038,7 @@ dependencies = [
  "egui_kittest",
  "fluent",
  "flume",
+ "gtk",
  "humm-audio",
  "humm-core",
  "humm-dfn",

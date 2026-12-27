@@ -42,6 +42,11 @@ serde = { workspace = true }
 ron = "0.12"
 tray-icon = { workspace = true }
 
+# Linux tray-icon/muda create GTK menus. gtk::init must run before that, and
+# the GTK event loop must be pumped while the icon is alive.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+
 [dev-dependencies]
 egui_kittest = { workspace = true }
 tempfile = { workspace = true }

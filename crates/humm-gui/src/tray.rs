@@ -22,6 +22,25 @@ pub enum TrayAction {
 impl AppTray {
     /// Creates the tray icon. Returns `None` when the platform tray is unavailable.
     pub fn new(show: &str, quit: &str) -> Option<Self> {
+        // tray-icon on Linux builds a GTK menu. Without gtk::init that path
+        // panics, and `.ok()` does not catch a panic.
+        let built =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Self::build(show, quit)));
+        match built {
+            Ok(tray) => tray,
+            Err(_) => {
+                log::error!("system tray creation panicked; leaving the window visible");
+                None
+            }
+        }
+    }
+
+    fn build(show: &str, quit: &str) -> Option<Self> {
+        #[cfg(target_os = "linux")]
+        if !ensure_linux_gtk() {
+            log::warn!("system tray unavailable: GTK could not be initialized");
+            return None;
+        }
         let menu = Menu::new();
         let show_item = MenuItem::new(show, true, None);
         let quit_item = MenuItem::new(quit, true, None);
@@ -42,6 +61,7 @@ impl AppTray {
 
     /// Drains pending tray and menu events.
     pub fn poll(&self) -> Option<TrayAction> {
+        pump_linux_gtk();
         while let Ok(event) = TrayIconEvent::receiver().try_recv() {
             if matches!(
                 event,
@@ -62,6 +82,31 @@ impl AppTray {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn ensure_linux_gtk() -> bool {
+    if gtk::is_initialized_main_thread() {
+        return true;
+    }
+    if gtk::is_initialized() {
+        log::warn!("system tray unavailable: GTK was initialized on another thread");
+        return false;
+    }
+    gtk::init().is_ok()
+}
+
+#[cfg(target_os = "linux")]
+fn pump_linux_gtk() {
+    if !gtk::is_initialized_main_thread() {
+        return;
+    }
+    while gtk::events_pending() {
+        gtk::main_iteration_do(false);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pump_linux_gtk() {}
+
 fn app_icon() -> Option<Icon> {
     let size = 32u32;
     let mut rgba = vec![0u8; (size * size * 4) as usize];
@@ -80,4 +125,22 @@ fn app_icon() -> Option<Icon> {
         }
     }
     Icon::from_rgba(rgba, size, size).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppTray;
+
+    #[test]
+    fn creating_the_tray_does_not_panic() {
+        let tray = AppTray::new("Show", "Quit");
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("DISPLAY").is_some() {
+            assert!(
+                tray.is_some(),
+                "Linux tray creation must succeed when a display is available"
+            );
+        }
+        let _ = tray;
+    }
 }
