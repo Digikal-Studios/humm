@@ -104,6 +104,7 @@ fn sample_spec(input: Input) -> TaskSpec {
             llm: None,
             extract_speech: false,
             identify_speakers: false,
+            merge_speaker_sentences: true,
         },
         output: OutputSpec::default(),
     }

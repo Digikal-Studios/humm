@@ -306,6 +306,19 @@ pub struct HummApp {
     /// still active; this only remembers *when* Record was clicked and
     /// whether Stop has been latched yet).
     smoke_live_fixture_state: Option<SmokeLiveFixtureState>,
+    /// Sleep assertion held while the queue is busy.
+    sleep_inhibitor: crate::sleep::SleepInhibitor,
+    /// Whether the main window is hidden to the tray.
+    hidden_to_tray: bool,
+    /// Quit requested from the tray menu.
+    tray_quit: bool,
+    /// OS tray icon, created when close/minimize to tray is enabled.
+    tray: Option<crate::tray::AppTray>,
+    /// Set after a tray create attempt fails while a host is present, so the
+    /// GUI does not retry and re-log on every frame. Cleared when both tray
+    /// preferences are off. A missing Linux tray host does not set this: the
+    /// host can appear later, and the window stays visible until it does.
+    tray_unavailable: bool,
     /// The running queue handle, `Arc`-wrapped so the folder-watch service's
     /// worker thread can share it (F-030): `humm_core::queue::QueueHandle`
     /// deliberately has no `Clone` impl (it uniquely owns the runner
@@ -664,6 +677,13 @@ impl HummApp {
         });
         let (app_event_tx, app_event_rx) = mpsc::channel();
 
+        let prevent_sleep = services
+            .settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .ui
+            .prevent_sleep_while_transcribing;
+
         // Chip persistence across sessions (binding decision, Buzz-equivalent):
         // a stale-but-still-newer `available_version` from a previous
         // session's check shows the chip immediately, before this session's
@@ -723,6 +743,11 @@ impl HummApp {
             preferences_open: false,
             preferences_state: None,
             smoke_hooks,
+            sleep_inhibitor: crate::sleep::SleepInhibitor::new(prevent_sleep),
+            hidden_to_tray: false,
+            tray_quit: false,
+            tray: None,
+            tray_unavailable: false,
             smoke_windows_opened: false,
             smoke_frame_count: 0,
             smoke_viewer_opened: false,
@@ -1039,12 +1064,22 @@ impl HummApp {
             settings.file_transcriber.clone()
         };
         let custom_model_available = self.custom_model_available();
-        self.action_state.options_sheet = Some(OptionsSheet::new(
+        let mut sheet = OptionsSheet::new(
             request,
             &prefill,
             custom_model_available,
             self.services.secrets.as_ref(),
-        ));
+        );
+        sheet.state.gigaam_max_segment_seconds = self
+            .services
+            .settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .postproc
+            .gigaam
+            .max_segment_seconds
+            .clamp(10, 30);
+        self.action_state.options_sheet = Some(sheet);
     }
 
     /// Applies the options sheet's close outcome (`views::main_window::show`
@@ -1077,6 +1112,8 @@ impl HummApp {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         sticky.write_to(&mut settings.file_transcriber);
+        settings.postproc.gigaam.max_segment_seconds =
+            sticky.gigaam_max_segment_seconds.clamp(10, 30);
         if let Err(err) = settings.save(&self.services.settings_path) {
             log::warn!("could not persist file-transcriber options: {err}");
         }
@@ -2092,7 +2129,14 @@ impl HummApp {
             return;
         }
         match SpeakerIdVm::open(source, &self.speaker_deps) {
-            Ok(vm) => {
+            Ok(mut vm) => {
+                vm.save_as_new_recording = self
+                    .services
+                    .settings
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .ui
+                    .speaker_identification_save_as_new_recording;
                 self.speakers.insert(source, Arc::new(Mutex::new(vm)));
             }
             Err(err) => log::warn!("could not open speaker-id window for {source}: {err}"),
@@ -2533,6 +2577,7 @@ impl HummApp {
             .map(|(id, _)| *id)
             .collect();
         for id in closing {
+            self.reexport_if_needed(id);
             self.close_viewer(id);
         }
     }
@@ -2691,6 +2736,25 @@ impl HummApp {
         for source in saves {
             self.apply_speaker_save(source);
         }
+        let toggles: Vec<bool> = self
+            .speakers
+            .values()
+            .filter_map(|vm_arc| {
+                let mut vm = vm_arc
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                std::mem::take(&mut vm.save_as_new_toggled).then_some(vm.save_as_new_recording)
+            })
+            .collect();
+        for checked in toggles {
+            let mut settings = self
+                .services
+                .settings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            settings.ui.speaker_identification_save_as_new_recording = checked;
+            let _ = settings.save(&self.services.settings_path);
+        }
 
         let closing: Vec<TranscriptionId> = self
             .speakers
@@ -2724,19 +2788,34 @@ impl HummApp {
     /// discards it, [`Self::run_speaker_save_for_test`] doesn't).
     fn apply_speaker_save(&mut self, source: TranscriptionId) -> Option<TranscriptionId> {
         let vm_arc = self.speakers.get(&source)?;
-        let ready = {
+        let (ready, save_as_new) = {
             let vm = vm_arc
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             match &vm.stage {
-                SpeakerIdStage::Ready(ready) => ready.clone(),
+                SpeakerIdStage::Ready(ready) => (ready.clone(), vm.save_as_new_recording),
                 _ => return None,
             }
         };
+        {
+            let mut settings = self
+                .services
+                .settings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            settings.ui.speaker_identification_save_as_new_recording = save_as_new;
+            let _ = settings.save(&self.services.settings_path);
+        }
 
-        match speaker_id::save(&self.services.store, source, &ready) {
+        match speaker_id::save(&self.services.store, source, &ready, save_as_new) {
             Ok(new_id) => {
                 self.apply_transcriptions_updated(new_id, source, false);
+                if !save_as_new && let Some(viewer) = self.viewers.get(&source) {
+                    viewer
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .reload_segments(&self.services.store);
+                }
                 self.speakers.remove(&source);
                 Some(new_id)
             }
@@ -3328,6 +3407,7 @@ impl HummApp {
             // always off for a recording session's persisted snapshot.
             extract_speech: false,
             identify_speakers: false,
+            merge_speaker_sentences: true,
         };
 
         let request = LiveSessionRequest {
@@ -3353,6 +3433,14 @@ impl HummApp {
             translation_enqueue,
             prefix_samples,
             api_config,
+            gigaam_threads: self
+                .services
+                .settings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .postproc
+                .gigaam
+                .cpu_threads,
         };
 
         let session = live_session::spawn_live_session(
@@ -4074,6 +4162,155 @@ impl HummApp {
             .find(|row| row.id == id)
             .cloned()
     }
+
+    fn sync_sleep_and_tray(&mut self, ctx: &egui::Context) {
+        let busy = self.tasks.sorted_rows().iter().any(|row| {
+            matches!(
+                row.status,
+                humm_core::domain::Status::Queued | humm_core::domain::Status::InProgress
+            )
+        });
+        let (prevent_sleep, close_to_tray, minimize_to_tray) = {
+            let settings = self
+                .services
+                .settings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (
+                settings.ui.prevent_sleep_while_transcribing,
+                settings.ui.close_to_tray,
+                settings.ui.minimize_to_tray,
+            )
+        };
+        self.sleep_inhibitor.set_enabled(prevent_sleep);
+        self.sleep_inhibitor.set_busy(busy);
+
+        if self.tray_quit {
+            return;
+        }
+        let want_tray = close_to_tray || minimize_to_tray;
+        if !want_tray {
+            if self.hidden_to_tray {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.hidden_to_tray = false;
+            }
+            self.tray = None;
+            self.tray_unavailable = false;
+            return;
+        }
+        let host_ready = crate::tray::tray_host_available();
+        if self.tray.is_some() && !host_ready {
+            if self.hidden_to_tray {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.hidden_to_tray = false;
+            }
+            self.tray = None;
+        }
+        if self.tray.is_none() && !self.tray_unavailable {
+            if host_ready {
+                match crate::tray::AppTray::create(&tr("tray-show"), &tr("tray-quit")) {
+                    crate::tray::TrayCreate::Ready(tray) => self.tray = Some(tray),
+                    crate::tray::TrayCreate::NoHost => {
+                        // Host disappeared between the cached check and create.
+                        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+                    }
+                    crate::tray::TrayCreate::Failed => self.tray_unavailable = true,
+                }
+            } else {
+                // Keep polling so a tray host that starts later can still
+                // create the icon. Do not hide while no host is present.
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+        }
+        if let Some(tray) = &self.tray {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            match tray.poll() {
+                Some(crate::tray::TrayAction::Show) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.hidden_to_tray = false;
+                }
+                Some(crate::tray::TrayAction::Quit) => {
+                    self.tray_quit = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                None => {}
+            }
+        }
+        let can_hide = self.tray.is_some() && host_ready;
+        if can_hide && close_to_tray && ctx.input(|input| input.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.hidden_to_tray = true;
+        }
+        if can_hide
+            && minimize_to_tray
+            && !self.hidden_to_tray
+            && ctx.input(|input| input.viewport().minimized.unwrap_or(false))
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.hidden_to_tray = true;
+        }
+    }
+
+    fn reexport_if_needed(&mut self, id: TranscriptionId) {
+        let Some(vm_arc) = self.viewers.get(&id) else {
+            return;
+        };
+        let (modified, segments) = {
+            let vm = vm_arc
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (vm.modified, vm.segments())
+        };
+        if !modified {
+            return;
+        }
+        let settings = self
+            .services
+            .settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .postproc
+            .reexport_after_editing
+            .clone();
+        if !settings.enabled {
+            return;
+        }
+        let Ok(Some(task)) = self.services.store.get_task(&id) else {
+            return;
+        };
+        let Ok(Some(spec)) = self.services.store.load_task_spec(&id) else {
+            return;
+        };
+        let formats: Vec<_> = spec.output.formats.iter().copied().collect();
+        let size = spec.options.model.size.as_str();
+        let model_type = self
+            .services
+            .store
+            .model_display_columns(&id)
+            .ok()
+            .flatten()
+            .and_then(|(model_type, _)| model_type)
+            .unwrap_or_else(|| "Whisper.cpp".to_string());
+        humm_core::postproc::reexport::run(humm_core::postproc::reexport::Request {
+            settings: &settings,
+            segments: &segments,
+            file: task.file.as_deref(),
+            output_folder: spec.output.directory.as_deref(),
+            name: task.name.as_deref(),
+            task: spec.options.task,
+            language: spec.options.language.map(|language| language.code()),
+            model_size: size,
+            model_type: &model_type,
+            formats: &formats,
+        });
+    }
 }
 
 /// Buzz's Restart gate (`transcription_tasks_table_widget.py:696-725`):
@@ -4473,6 +4710,13 @@ impl eframe::App for HummApp {
             &self.services.secrets,
             folder_watch_pill.as_ref(),
             &self.services.model_root,
+            self.services
+                .settings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .postproc
+                .gigaam
+                .enabled,
         );
 
         if let Some(outcome) = result.dialog_outcome {
@@ -4543,6 +4787,7 @@ impl eframe::App for HummApp {
         self.harvest_recording_close();
 
         self.persist_layout_if_changed();
+        self.sync_sleep_and_tray(ui.ctx());
     }
 
     /// Called once on shutdown (`eframe::App::on_exit`, non-`glow` build —
@@ -4561,6 +4806,7 @@ impl eframe::App for HummApp {
     /// if the queue was somehow already taken (defensive only — `on_exit`
     /// fires at most once per process).
     fn on_exit(&mut self) {
+        self.sleep_inhibitor.close();
         if let Some(service) = self.folder_watch.take() {
             service.stop();
         }

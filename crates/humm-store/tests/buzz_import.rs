@@ -283,6 +283,7 @@ fn sample_task_spec() -> TaskSpec {
             llm: None,
             extract_speech: false,
             identify_speakers: false,
+            merge_speaker_sentences: true,
         },
         output: OutputSpec {
             formats: [OutputFormat::Txt].into_iter().collect(),

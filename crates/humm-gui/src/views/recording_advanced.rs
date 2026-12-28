@@ -329,8 +329,13 @@ pub fn ui(
 
         heading(ui, "recording-advanced-speech-heading");
         let prompt_label = ui.label(tr("recording-advanced-initial-prompt-label"));
-        ui.text_edit_multiline(&mut options.initial_prompt)
-            .labelled_by(prompt_label.id);
+        ui.add_enabled_ui(
+            options.backend != humm_core::domain::Backend::GigaAm,
+            |ui| {
+                ui.text_edit_multiline(&mut options.initial_prompt)
+                    .labelled_by(prompt_label.id);
+            },
+        );
 
         ui.add_space(8.0);
         heading(ui, "recording-advanced-translation-heading");

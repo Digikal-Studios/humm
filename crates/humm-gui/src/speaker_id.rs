@@ -469,6 +469,11 @@ pub struct SpeakerIdVm {
     /// harvests it (owns the store write + the app-level
     /// `TranscriptionsUpdated` event + the window map).
     pub(crate) save_requested: bool,
+    /// Buzz `save_as_new_recording`, default off (replace in place).
+    pub save_as_new_recording: bool,
+    /// Set when the Save-as-new checkbox changes, so the preference is
+    /// written immediately (Buzz `_on_save_as_new_recording_toggled`).
+    pub(crate) save_as_new_toggled: bool,
     /// Set by the render closure when the OS window's close is requested.
     pub(crate) close_requested: bool,
     /// Set when this source is re-opened while the window already exists
@@ -510,6 +515,8 @@ impl SpeakerIdVm {
             pending_play: None,
             stop_at: None,
             save_requested: false,
+            save_as_new_recording: false,
+            save_as_new_toggled: false,
             close_requested: false,
             focus_requested: false,
         })
@@ -1004,11 +1011,17 @@ pub fn save(
     store: &SqliteStore,
     source: TranscriptionId,
     ready: &ReadyState,
+    save_as_new_recording: bool,
 ) -> Result<TranscriptionId, StoreError> {
     let labeled = label_segments(&ready.segments, &ready.speakers, &ready.names, ready.merge);
-    let new_id = store.copy_transcription(source)?;
-    store.mark_replaced_completed(new_id, &labeled)?;
-    Ok(new_id)
+    if save_as_new_recording {
+        let new_id = store.copy_transcription(source)?;
+        store.mark_replaced_completed(new_id, &labeled)?;
+        Ok(new_id)
+    } else {
+        store.replace_segments(source, &labeled)?;
+        Ok(source)
+    }
 }
 
 #[cfg(test)]
@@ -1341,6 +1354,8 @@ mod tests {
             pending_play: None,
             stop_at: None,
             save_requested: false,
+            save_as_new_recording: false,
+            save_as_new_toggled: false,
             close_requested: false,
             focus_requested: false,
         }

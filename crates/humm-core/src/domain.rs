@@ -116,9 +116,9 @@ pub struct Segment {
     pub text: String,
     /// Translated text (English); empty unless translation was requested.
     pub translation: String,
-    /// Speaker label. Empty for humm transcripts that bake `Speaker N:` into
-    /// [`Self::text`]. Buzz stores this separately and copies it when a
-    /// transcript is replaced (`transcription_service.py` `_insert_segments`).
+    /// Speaker label stored on the segment. Empty when unassigned. Buzz
+    /// prefixes `"{speaker}: "` only when rendering or exporting
+    /// (`file_transcriber.py` `segment_content`).
     #[serde(default)]
     pub speaker: String,
 }
@@ -431,6 +431,9 @@ pub enum Backend {
     /// `"open_ai_api"`, so this variant is renamed explicitly.
     #[serde(rename = "openai_api")]
     OpenAiApi,
+    /// GigaAM Multilingual-v2 ONNX engine. Wire value `"gigaam"`.
+    #[serde(rename = "gigaam")]
+    GigaAm,
 }
 
 impl Backend {
@@ -442,6 +445,7 @@ impl Backend {
         match self {
             Backend::Whisper => "whisper",
             Backend::OpenAiApi => "openai_api",
+            Backend::GigaAm => "gigaam",
         }
     }
 }
@@ -453,6 +457,7 @@ impl FromStr for Backend {
         match s {
             "whisper" => Ok(Backend::Whisper),
             "openai_api" => Ok(Backend::OpenAiApi),
+            "gigaam" => Ok(Backend::GigaAm),
             other => Err(ParseEnumError(format!("unknown backend: {other:?}"))),
         }
     }
@@ -526,6 +531,14 @@ pub struct TranscriptionOptions {
     /// takes audio only. `#[serde(default)]` keeps older `options_json` rows.
     #[serde(default)]
     pub identify_speakers: bool,
+    /// Merge consecutive same-speaker sentences after identification
+    /// (Buzz `merge_speaker_sentences`, default `true`).
+    #[serde(default = "default_merge_speaker_sentences")]
+    pub merge_speaker_sentences: bool,
+}
+
+fn default_merge_speaker_sentences() -> bool {
+    true
 }
 
 impl Default for TranscriptionOptions {
@@ -548,6 +561,7 @@ impl Default for TranscriptionOptions {
             llm: None,
             extract_speech: false,
             identify_speakers: false,
+            merge_speaker_sentences: true,
         }
     }
 }
@@ -829,6 +843,7 @@ mod tests {
                 llm: None,
                 extract_speech: false,
                 identify_speakers: false,
+                merge_speaker_sentences: true,
             }
         );
     }
@@ -910,7 +925,7 @@ mod tests {
 
     // -- Backend (F-041, design spec §2.1/§7.2) ----------------------------
 
-    const ALL_BACKENDS: [Backend; 2] = [Backend::Whisper, Backend::OpenAiApi];
+    const ALL_BACKENDS: [Backend; 3] = [Backend::Whisper, Backend::OpenAiApi, Backend::GigaAm];
 
     #[test]
     fn backend_round_trips_through_from_str() {
@@ -923,6 +938,7 @@ mod tests {
     fn backend_as_str_matches_the_serde_wire_values() {
         assert_eq!(Backend::Whisper.as_str(), "whisper");
         assert_eq!(Backend::OpenAiApi.as_str(), "openai_api");
+        assert_eq!(Backend::GigaAm.as_str(), "gigaam");
     }
 
     #[test]
@@ -1033,6 +1049,7 @@ mod tests {
                 llm: None,
                 extract_speech: true,
                 identify_speakers: false,
+                merge_speaker_sentences: true,
             },
             output: OutputSpec {
                 formats: [OutputFormat::Srt, OutputFormat::Vtt].into_iter().collect(),

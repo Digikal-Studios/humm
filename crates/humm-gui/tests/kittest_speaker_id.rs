@@ -123,6 +123,7 @@ fn spec_for(file: &Path) -> TaskSpec {
             llm: None,
             extract_speech: false,
             identify_speakers: false,
+            merge_speaker_sentences: true,
         },
         output: OutputSpec::default(),
     }
@@ -523,68 +524,49 @@ fn save_writes_copied_transcription_with_labels() {
         });
     }
 
-    let new_id = app
+    let saved_id = app
         .run_speaker_save_for_test(source)
-        .expect("save succeeds and returns the new transcript's id");
-    assert_ne!(new_id, source, "Save always creates a new copy (Buzz :784)");
+        .expect("save succeeds");
+    assert_eq!(
+        saved_id, source,
+        "Save replaces the open transcript unless Save as new recording is checked"
+    );
 
-    // The window closes; the source viewer does not (close_source: false).
+    // The window closes; the source viewer reloads the replaced transcript.
     assert!(!app.is_speakers_open_for_test(source));
     assert!(
         app.is_viewer_open_for_test(source),
-        "the source viewer is untouched by a speaker-id save"
+        "the source viewer stays open after an in-place speaker-id save"
     );
 
-    // The table gained the new row.
-    assert!(app.has_task_row_for_test(new_id));
-
-    // The source transcript's own segments are untouched.
-    let source_segs: Vec<Segment> = store
-        .get_segment_rows(source)
-        .expect("source segments")
+    let saved_segs: Vec<Segment> = store
+        .get_segment_rows(saved_id)
+        .expect("saved segments")
         .into_iter()
         .map(|row| Segment {
             start: row.start,
             end: row.end,
             text: row.text,
             translation: row.translation,
-            speaker: String::new(),
+            speaker: row.speaker,
         })
         .collect();
     assert_eq!(
-        source_segs, original_segs,
-        "the source row is never modified"
-    );
-
-    // The new row carries the labeled, merged segments.
-    let new_segs: Vec<Segment> = store
-        .get_segment_rows(new_id)
-        .expect("new segments")
-        .into_iter()
-        .map(|row| Segment {
-            start: row.start,
-            end: row.end,
-            text: row.text,
-            translation: row.translation,
-            speaker: String::new(),
-        })
-        .collect();
-    assert_eq!(
-        new_segs,
+        saved_segs,
         vec![
             Segment {
                 start: Millis(0),
                 end: Millis(2000),
-                text: "Alice: hello there".to_string(),
+                text: "hello there".to_string(),
                 translation: String::new(),
-                speaker: String::new(),
+                speaker: "Alice".to_string(),
             },
             Segment {
                 start: Millis(2000),
                 end: Millis(3000),
-                text: "Bob: goodbye".to_string(),
+                text: "goodbye".to_string(),
                 translation: String::new(),
-                speaker: String::new(),
+                speaker: "Bob".to_string(),
             },
         ]
     );

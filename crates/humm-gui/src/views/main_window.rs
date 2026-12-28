@@ -304,6 +304,7 @@ pub fn show(
     secrets: &Arc<dyn SecretStore>,
     folder_watch_pill: Option<&FolderWatchPillState>,
     model_root: &std::path::Path,
+    gigaam_enabled: bool,
 ) -> ShowResult {
     handle_global_shortcuts(ui, actions, shortcuts, state, yt_dlp_available);
 
@@ -350,6 +351,7 @@ pub fn show(
         demucs_available,
         secrets,
         model_root,
+        gigaam_enabled,
     );
     let url_dialog_result = url_dialog::ui(ui.ctx(), &mut state.url_dialog);
     update_notice::dialog_ui(ui.ctx(), &mut state.update_notice, current_version);

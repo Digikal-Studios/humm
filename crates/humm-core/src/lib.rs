@@ -29,6 +29,7 @@ pub mod regroup;
 pub mod resize;
 pub mod secrets;
 pub mod settings;
+pub mod speaker_transcript;
 pub mod telemetry;
 pub mod update;
 pub mod viewer;

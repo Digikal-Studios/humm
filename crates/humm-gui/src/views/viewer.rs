@@ -94,6 +94,7 @@ pub fn viewer_ui(
     consume_playback_shortcuts(ui, vm, shortcuts);
 
     show_toolbar(ui, vm, deps, shortcuts, settings);
+    show_speaker_docx_prompt(ui, vm, deps);
     show_translate_modals(ui, vm, deps, settings, settings_path);
     viewer_search::ui(ui, vm, shortcuts);
     persist_find_visibility_if_changed(vm, find_was_visible, settings, settings_path);
@@ -111,6 +112,7 @@ pub fn viewer_ui(
     match vm.mode {
         ViewMode::Timestamps => show_timestamps(ui, vm, deps),
         ViewMode::Text | ViewMode::Translation => show_text_body(ui, vm),
+        ViewMode::Speakers => show_speakers_body(ui, vm),
     }
 }
 
@@ -318,6 +320,12 @@ fn show_toolbar(
                 vm.set_mode(ViewMode::Timestamps);
                 ui.close();
             }
+            ui.add_enabled_ui(vm.has_speakers, |ui| {
+                if ui.button(tr("viewer-mode-speakers")).clicked() {
+                    vm.set_mode(ViewMode::Speakers);
+                    ui.close();
+                }
+            });
         });
         ui.separator();
         export_menu::toolbar_menu(ui, vm, deps);
@@ -762,4 +770,116 @@ fn show_current_segment_frame(ui: &mut egui::Ui, vm: &ViewerVm) {
 /// (`viewer_search::render_highlighted_text`, F-082).
 fn show_text_body(ui: &mut egui::Ui, vm: &mut ViewerVm) {
     viewer_search::render_highlighted_text(ui, vm);
+}
+
+/// Speakers mode: filter combo plus grouped speaker turns (Buzz
+/// `_render_speakers_view`).
+fn show_speakers_body(ui: &mut egui::Ui, vm: &mut ViewerVm) {
+    let segments = vm.segments();
+    let (names, has_unassigned) = humm_core::speaker_transcript::speaker_names(&segments);
+    ui.horizontal(|ui| {
+        let speaker_label = ui.label(tr("viewer-speaker-filter-label"));
+        let selected = match &vm.speaker_filter {
+            None => tr("viewer-speaker-all"),
+            Some(speaker) if speaker.is_empty() => tr("viewer-speaker-unassigned"),
+            Some(speaker) => speaker.clone(),
+        };
+        egui::ComboBox::from_id_salt("humm-viewer-speaker-filter")
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut vm.speaker_filter, None, tr("viewer-speaker-all"));
+                for name in &names {
+                    ui.selectable_value(&mut vm.speaker_filter, Some(name.clone()), name);
+                }
+                if has_unassigned {
+                    ui.selectable_value(
+                        &mut vm.speaker_filter,
+                        Some(String::new()),
+                        tr("viewer-speaker-unassigned"),
+                    );
+                }
+            })
+            .response
+            .labelled_by(speaker_label.id);
+    });
+    ui.separator();
+
+    let (groups, order) = humm_core::speaker_transcript::group_speaker_segments(
+        &segments,
+        humm_core::viewer::text_view::paragraph_split_from_env(),
+    );
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        let mut rendered = 0usize;
+        for group in groups {
+            if let Some(filter) = &vm.speaker_filter
+                && group.speaker != *filter
+            {
+                continue;
+            }
+            let label = if group.speaker.is_empty() {
+                tr("viewer-speaker-unassigned")
+            } else {
+                group.speaker.clone()
+            };
+            let color = parse_hex_color(humm_core::speaker_transcript::speaker_color(
+                &group.speaker,
+                &order,
+            ));
+            ui.label(
+                egui::RichText::new(format!("● {label}"))
+                    .strong()
+                    .color(color),
+            );
+            ui.label(&group.text);
+            ui.add_space(8.0);
+            rendered += 1;
+        }
+        if rendered == 0 {
+            ui.label(tr("viewer-speaker-none"));
+        }
+    });
+}
+
+fn parse_hex_color(hex: &str) -> egui::Color32 {
+    let hex = hex.trim_start_matches('#');
+    let value = u32::from_str_radix(hex, 16).unwrap_or(0x757575);
+    egui::Color32::from_rgb(
+        ((value >> 16) & 0xff) as u8,
+        ((value >> 8) & 0xff) as u8,
+        (value & 0xff) as u8,
+    )
+}
+
+fn show_speaker_docx_prompt(ui: &mut egui::Ui, vm: &mut ViewerVm, deps: &ViewerDeps) {
+    if !vm.speaker_docx_prompt {
+        return;
+    }
+    let mut choice: Option<Option<bool>> = None;
+    let modal =
+        egui::Modal::new(egui::Id::unique("humm-speaker-docx-prompt")).show(ui.ctx(), |ui| {
+            ui.heading(tr("viewer-export-speakers-docx"));
+            ui.label(tr("viewer-export-speakers-timestamps"));
+            ui.horizontal(|ui| {
+                if ui.button(tr("dialog-yes")).clicked() {
+                    choice = Some(Some(true));
+                }
+                if ui.button(tr("dialog-no")).clicked() {
+                    choice = Some(Some(false));
+                }
+                if ui.button(tr("dialog-cancel")).clicked() {
+                    choice = Some(None);
+                }
+            });
+        });
+    if modal.should_close() {
+        vm.speaker_docx_prompt = false;
+        return;
+    }
+    match choice {
+        Some(Some(include_timestamps)) => {
+            export_menu::finish_speaker_docx_export(vm, deps, include_timestamps);
+        }
+        Some(None) => vm.speaker_docx_prompt = false,
+        None => {}
+    }
 }

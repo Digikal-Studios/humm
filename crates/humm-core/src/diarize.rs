@@ -251,31 +251,29 @@ fn speaker_name(idx: usize, names: &[String]) -> String {
         .unwrap_or_else(|| format!("Speaker {idx}"))
 }
 
-/// Builds display segments from `segments`/`speakers` (as returned by
-/// [`assign_speakers`]) and `names`, in Buzz's `"{name}: {text}"` save shape
-/// (`speaker_identification_widget.py:757` / `:780`,
-/// `on_save_button_clicked`). `speakers[i]` indexes into `names`; an
-/// out-of-range index falls back to `"Speaker {idx}"` (see
+/// Builds labeled segments from `segments`/`speakers` (as returned by
+/// [`assign_speakers`]) and `names`. Buzz stores the speaker on the segment
+/// (`speaker_identifier.py` `build_speaker_segments`) and prefixes
+/// `"{speaker}: "` only when rendering or exporting. `speakers[i]` indexes
+/// into `names`; an out-of-range index falls back to `"Speaker {idx}"` (see
 /// [`speaker_name`]).
 ///
 /// Output segments always carry an empty `translation`: Buzz's save path
-/// constructs fresh `Segment`s with no translation at all (`:754-782`), and
+/// constructs fresh `Segment`s with no translation at all, and
 /// `humm_store`'s `mark_replaced_completed` drops translations on insert
 /// regardless (Buzz parity — same reasoning as `crate::resize`'s
 /// `equalize`/`extend_endings`).
 ///
 /// `merge == false`: every segment is labeled independently, timestamps
-/// preserved exactly (`:774-782`).
+/// preserved exactly.
 ///
 /// `merge == true`: consecutive segments merge when they resolve to the
 /// **same entered name** — not the same raw speaker index. Buzz's merge
-/// compares the *mapped* name (`:747`: `speaker_name =
-/// speaker_mapping.get(entry['speaker'], entry['speaker'])`, then `:749`:
-/// `previous_segment['speaker'] == speaker_name`), so two different speaker
-/// indices given the same name in `names` **do** merge; this is mirrored
-/// here by comparing the resolved name string, never `speakers[i]` itself.
-/// A merged run keeps the first segment's `start`, extends `end` to the
-/// last segment's `end`, and joins texts with a single space (`:750-751`).
+/// compares the *mapped* name, so two different speaker indices given the
+/// same name in `names` **do** merge; this is mirrored here by comparing
+/// the resolved name string, never `speakers[i]` itself. A merged run keeps
+/// the first segment's `start`, extends `end` to the last segment's `end`,
+/// and joins texts with a single space.
 ///
 /// `speakers` is assumed to have one entry per `segments` element (the
 /// contract [`assign_speakers`] always upholds for the same segment slice);
@@ -295,9 +293,9 @@ pub fn label_segments(
             .map(|(seg, &speaker)| Segment {
                 start: seg.start,
                 end: seg.end,
-                text: format!("{}: {}", speaker_name(speaker, names), seg.text),
+                text: seg.text.clone(),
                 translation: String::new(),
-                speaker: String::new(),
+                speaker: speaker_name(speaker, names),
             })
             .collect();
     }
@@ -313,9 +311,9 @@ pub fn label_segments(
     let finalize = |run: Run| Segment {
         start: run.start,
         end: run.end,
-        text: format!("{}: {}", run.name, run.text),
+        text: run.text,
         translation: String::new(),
-        speaker: String::new(),
+        speaker: run.name,
     };
 
     let mut out = Vec::new();
@@ -366,6 +364,7 @@ pub fn identify_with_diarizer(
     audio: &Pcm,
     diarizer: &dyn Diarizer,
     cancel: &CancelToken,
+    merge: bool,
 ) -> Result<Vec<Segment>, DiarizeError> {
     if segments.is_empty() {
         return Ok(Vec::new());
@@ -395,7 +394,7 @@ pub fn identify_with_diarizer(
     let names: Vec<String> = (0..count)
         .map(|speaker| format!("Speaker {speaker}"))
         .collect();
-    Ok(label_segments(segments, &speakers, &names, true))
+    Ok(label_segments(segments, &speakers, &names, merge))
 }
 
 #[cfg(test)]
@@ -495,7 +494,7 @@ mod tests {
     // -- label_segments -----------------------------------------------------
 
     #[test]
-    fn label_without_merge_prefixes_every_segment() {
+    fn label_without_merge_stores_the_speaker_on_the_segment() {
         let mut segments = vec![seg(0, 1000, "hello"), seg(1000, 2000, "world")];
         segments[0].translation = "hola".to_string(); // must not survive to output
 
@@ -507,16 +506,16 @@ mod tests {
                 Segment {
                     start: Millis(0),
                     end: Millis(1000),
-                    text: "Alice: hello".to_string(),
+                    text: "hello".to_string(),
                     translation: String::new(),
-                    speaker: String::new(),
+                    speaker: "Alice".to_string(),
                 },
                 Segment {
                     start: Millis(1000),
                     end: Millis(2000),
-                    text: "Bob: world".to_string(),
+                    text: "world".to_string(),
                     translation: String::new(),
-                    speaker: String::new(),
+                    speaker: "Bob".to_string(),
                 },
             ]
         );
@@ -526,7 +525,8 @@ mod tests {
     fn label_out_of_range_speaker_falls_back_to_speaker_n() {
         let segments = vec![seg(0, 1000, "hi")];
         let out = label_segments(&segments, &[2], &names(&["Alice"]), false);
-        assert_eq!(out[0].text, "Speaker 2: hi");
+        assert_eq!(out[0].text, "hi");
+        assert_eq!(out[0].speaker, "Speaker 2");
     }
 
     #[test]
@@ -545,16 +545,16 @@ mod tests {
                 Segment {
                     start: Millis(0),
                     end: Millis(2000),
-                    text: "Alice: a b".to_string(),
+                    text: "a b".to_string(),
                     translation: String::new(),
-                    speaker: String::new(),
+                    speaker: "Alice".to_string(),
                 },
                 Segment {
                     start: Millis(2000),
                     end: Millis(3000),
-                    text: "Bob: c".to_string(),
+                    text: "c".to_string(),
                     translation: String::new(),
-                    speaker: String::new(),
+                    speaker: "Bob".to_string(),
                 },
             ]
         );
@@ -576,9 +576,9 @@ mod tests {
             vec![Segment {
                 start: Millis(0),
                 end: Millis(2000),
-                text: "Alice: hi there".to_string(),
+                text: "hi there".to_string(),
                 translation: String::new(),
-                speaker: String::new(),
+                speaker: "Alice".to_string(),
             }]
         );
     }
@@ -592,9 +592,9 @@ mod tests {
             vec![Segment {
                 start: Millis(0),
                 end: Millis(1000),
-                text: "Alice: solo".to_string(),
+                text: "solo".to_string(),
                 translation: String::new(),
-                speaker: String::new(),
+                speaker: "Alice".to_string(),
             }]
         );
     }
@@ -613,16 +613,18 @@ mod tests {
     }
 
     #[test]
-    fn identify_with_diarizer_prefixes_the_pcm_speakers() {
+    fn identify_with_diarizer_stores_the_pcm_speakers() {
         let segments = vec![seg(0, 1000, "hello"), seg(1000, 2000, "there")];
         let labeled = identify_with_diarizer(
             &segments,
             &Pcm::new(vec![0.0; 8]),
             &OneTurn,
             &CancelToken::new(),
+            true,
         )
         .expect("diarize");
-        assert_eq!(labeled[0].text, "Speaker 0: hello there");
+        assert_eq!(labeled[0].text, "hello there");
+        assert_eq!(labeled[0].speaker, "Speaker 0");
     }
 
     #[test]
@@ -638,9 +640,14 @@ mod tests {
                 panic!("empty transcripts skip diarization");
             }
         }
-        let labeled =
-            identify_with_diarizer(&[], &Pcm::new(vec![]), &MustNotRun, &CancelToken::new())
-                .expect("empty");
+        let labeled = identify_with_diarizer(
+            &[],
+            &Pcm::new(vec![]),
+            &MustNotRun,
+            &CancelToken::new(),
+            true,
+        )
+        .expect("empty");
         assert!(labeled.is_empty());
     }
 
@@ -684,6 +691,7 @@ mod tests {
             &Pcm::new(vec![0.0; 8]),
             &NoSpeakers,
             &CancelToken::new(),
+            true,
         )
         .expect("empty speaker list keeps the transcript");
         assert_eq!(labeled, segments);
@@ -705,6 +713,7 @@ mod tests {
             &Pcm::new(vec![0.0; 8]),
             &FailingDiarizer,
             &CancelToken::new(),
+            true,
         )
         .expect("failure keeps the transcript");
         assert_eq!(labeled, segments);
@@ -731,6 +740,7 @@ mod tests {
             &Pcm::new(vec![0.0; 8]),
             &CanceledDiarizer,
             &CancelToken::new(),
+            true,
         )
         .expect_err("cancel");
         assert!(matches!(err, DiarizeError::Canceled));

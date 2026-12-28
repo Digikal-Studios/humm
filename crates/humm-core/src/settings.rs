@@ -96,7 +96,7 @@ pub struct DownloadSettings {
 /// UI-wide display preferences (F-008 locale negotiation, design spec §8.1
 /// font-size scaling). Every field is `None` by default — a first run
 /// follows the system locale and egui's built-in text size.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiSettings {
     /// Buzz locale code (e.g. `"de_DE"`) to force the UI into. `None`
@@ -107,6 +107,28 @@ pub struct UiSettings {
     /// settings file is loaded ([`UiSettings::clamp`]). `None` uses egui's
     /// built-in default size.
     pub font_size: Option<u32>,
+    /// Prevent system sleep while transcriptions are queued. Default `true`.
+    #[serde(default = "default_true")]
+    pub prevent_sleep_while_transcribing: bool,
+    /// Minimize the main window to the system tray. Default `false`.
+    pub minimize_to_tray: bool,
+    /// Close the main window to the system tray. Default `false`.
+    pub close_to_tray: bool,
+    /// Speaker-ID Save as new recording. Default `false` (replace in place).
+    pub speaker_identification_save_as_new_recording: bool,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        UiSettings {
+            locale: None,
+            font_size: None,
+            prevent_sleep_while_transcribing: true,
+            minimize_to_tray: false,
+            close_to_tray: false,
+            speaker_identification_save_as_new_recording: false,
+        }
+    }
 }
 
 impl UiSettings {
@@ -249,7 +271,7 @@ pub struct GuiSettings {
 /// wire string (that type's `as_str()`/`code()` value, e.g. `"translate"`,
 /// `"large-v3-turbo"`), not the enum itself, matching how the rest of this
 /// settings file favors plain, hand-editable values over typed enums.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FileTranscriberSettings {
     /// Directory the last file-import dialog was opened in.
@@ -294,6 +316,34 @@ pub struct FileTranscriberSettings {
     /// [`crate::domain::TranscriptionOptions::extract_speech`]. Defaults to
     /// `false`.
     pub extract_speech: bool,
+    /// Identify speakers after transcription (Buzz `identify_speakers`).
+    pub identify_speakers: bool,
+    /// Merge consecutive same-speaker sentences. Default `true`.
+    #[serde(default = "default_true")]
+    pub merge_speaker_sentences: bool,
+}
+
+impl Default for FileTranscriberSettings {
+    fn default() -> Self {
+        FileTranscriberSettings {
+            last_import_folder: None,
+            language: None,
+            task: None,
+            model_size: None,
+            hf_repo: None,
+            word_timestamps: None,
+            initial_prompt: None,
+            export_formats: None,
+            backend: None,
+            enable_llm_translation: false,
+            llm_model: None,
+            llm_prompt: None,
+            default_export_template: None,
+            extract_speech: false,
+            identify_speakers: false,
+            merge_speaker_sentences: true,
+        }
+    }
 }
 
 /// Folder-watch service settings (F-030), ported from Buzz's
@@ -343,6 +393,72 @@ pub struct PostprocSettings {
     pub noise_reduction: NoiseReductionSettings,
     /// Enhanced language-detection hook (F-114, M8).
     pub language_detection: LangDetectSettings,
+    /// Re-export after editing (Buzz bundled plugin). Default disabled.
+    pub reexport_after_editing: ReexportSettings,
+    /// GigaAM engine (Buzz bundled plugin). Default disabled.
+    pub gigaam: GigaAmSettings,
+}
+
+/// Re-export after editing settings, ported from
+/// `buzz/plugins/reexport_after_editing/plugin.py`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReexportSettings {
+    /// Whether the hook runs when a modified viewer closes.
+    pub enabled: bool,
+    /// File name template without extension.
+    #[serde(default = "default_reexport_file_name")]
+    pub file_name: String,
+}
+
+impl Default for ReexportSettings {
+    fn default() -> Self {
+        ReexportSettings {
+            enabled: false,
+            file_name: Self::DEFAULT_FILE_NAME.to_string(),
+        }
+    }
+}
+
+impl ReexportSettings {
+    /// Buzz `DEFAULT_FILE_NAME`.
+    pub const DEFAULT_FILE_NAME: &'static str = "{{ input_file_name }} (edited)";
+}
+
+fn default_reexport_file_name() -> String {
+    ReexportSettings::DEFAULT_FILE_NAME.to_string()
+}
+
+/// GigaAM plugin settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GigaAmSettings {
+    /// Whether GigaAM appears in the Model list.
+    pub enabled: bool,
+    /// CPU threads. Default 3.
+    #[serde(default = "default_gigaam_threads")]
+    pub cpu_threads: u32,
+    /// Maximum segment length in seconds, 10–30. Default 30.
+    #[serde(default = "default_gigaam_max_segment")]
+    pub max_segment_seconds: u32,
+}
+
+impl Default for GigaAmSettings {
+    fn default() -> Self {
+        GigaAmSettings {
+            enabled: false,
+            cpu_threads: 3,
+            max_segment_seconds: 30,
+        }
+    }
+}
+
+fn default_gigaam_threads() -> u32 {
+    3
+}
+
+fn default_gigaam_max_segment() -> u32 {
+    30
 }
 
 /// AI Summary hook settings (F-111), ported from Buzz's

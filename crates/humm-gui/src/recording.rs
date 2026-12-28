@@ -383,6 +383,7 @@ pub fn default_device_selection(devices: &[AudioDevice]) -> Option<String> {
 pub fn measured_speed_key(backend: Backend, model_size: ModelSize) -> &'static str {
     match backend {
         Backend::OpenAiApi => Backend::OpenAiApi.as_str(),
+        Backend::GigaAm => Backend::GigaAm.as_str(),
         Backend::Whisper => model_size.as_str(),
     }
 }

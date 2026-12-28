@@ -160,6 +160,8 @@ notes-label = Enter some relevant notes for this transcription:
 notes-error = Could not save notes
 dialog-ok = OK
 dialog-cancel = Cancel
+dialog-yes = Yes
+dialog-no = No
 
 ## Toasts (views/toasts.rs, app.rs, F-026)
 
@@ -213,6 +215,11 @@ language-detect = Detect Language
 options-word-timestamps = Word-level timings
 options-extract-speech = Extract speech
 options-extract-speech-missing-tooltip = demucs not found — install it (e.g. `pipx install demucs`) to enable speech extraction
+options-identify-speakers = Identify speakers
+options-identify-speakers-tooltip = Identify speakers after transcription and add speaker labels to the exported transcripts. Transcription will take longer.
+options-gigaam-max-segment = Maximum segment length (seconds)
+options-gigaam-max-segment-tooltip = Audio longer than this is split into overlapping segments.
+options-merge-speaker-sentences = Merge speaker sentences
 options-export-label = Export:
 options-export-txt = TXT
 options-export-srt = SRT
@@ -232,6 +239,7 @@ options-run = Run
 options-backend-label = Backend:
 options-backend-whisper = Whisper
 options-backend-openai-api = OpenAI Whisper API
+options-backend-gigaam = GigaAM
 options-api-key-label = Api Key:
 options-llm-heading = Translation settings
 options-llm-enable = Enable AI translation
@@ -300,7 +308,14 @@ prefs-general-base-url-placeholder = https://api.openai.com/v1
 prefs-general-model-label = OpenAI API model
 prefs-general-model-placeholder = whisper-1
 prefs-general-export-template-label = Default export file name
+prefs-general-prevent-sleep = Prevent system sleep while transcriptions are queued
+prefs-general-minimize-to-tray = Minimize to system tray
+prefs-general-close-to-tray = Close to system tray
+prefs-general-close-to-tray-tooltip = Keep humm running when the main window is closed. Use Quit in the tray menu to exit.
 prefs-general-force-cpu-row-label = Disable GPU
+tray-title = humm
+tray-show = Show humm
+tray-quit = Quit
 prefs-general-force-cpu-label = Use only CPU and disable GPU acceleration
 prefs-general-force-cpu-tooltip = Set this if larger models do not fit your GPU memory and humm crashes
 
@@ -425,6 +440,12 @@ prefs-postproc-docx-enable = Enable Export to DOCX
 prefs-postproc-docx-output-folder = Output folder
 prefs-postproc-docx-include-timestamps = Include timestamps
 prefs-postproc-output-folder-hint = Leave empty to save next to the source file.
+prefs-postproc-reexport-title = Re-export after editing
+prefs-postproc-reexport-enable = Enable Re-export after editing
+prefs-postproc-reexport-file-name = File name
+prefs-postproc-gigaam-title = GigaAM speech recognition
+prefs-postproc-gigaam-enable = Enable GigaAM speech recognition
+prefs-postproc-gigaam-threads = CPU threads
 
 ## Transcript viewer window (views/viewer.rs, F-080)
 
@@ -432,6 +453,18 @@ viewer-view = View
 viewer-mode-text = Text
 viewer-mode-translation = Translation
 viewer-mode-timestamps = Timestamps
+viewer-mode-speakers = Speakers
+viewer-speaker-filter-label = Speaker:
+viewer-speaker-all = All speakers
+viewer-speaker-unassigned = Unassigned
+viewer-speaker-none = No segments for this speaker.
+viewer-col-speaker = Speaker
+viewer-assign-speaker = Assign Speaker
+viewer-new-speaker = New Speaker…
+viewer-new-speaker-title = New Speaker
+viewer-new-speaker-prompt = Speaker name:
+viewer-export-speakers-docx = DOCX – Speakers
+viewer-export-speakers-timestamps = Include timestamps for each speaker turn?
 viewer-export = Export
 viewer-translate = Translate
 viewer-resize = Resize
@@ -535,6 +568,7 @@ speaker-id-identifying = Identifying speakers…
 speaker-id-play-sample = Play sample
 speaker-id-merge-checkbox = Merge speaker sentences
 speaker-id-save-button = Save
+speaker-id-save-as-new = Save as new recording
 speaker-id-save-error = The changes could not be saved:
 
 ## Live-recording window (views/recording.rs, views/audio_meter.rs, F-060)

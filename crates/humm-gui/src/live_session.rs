@@ -169,6 +169,26 @@ pub trait LiveEngineSession: Send {
     fn end_live_session(&mut self) {}
 }
 
+impl LiveEngineSession for humm_gigaam::GigaAmEngine {
+    fn transcribe_live(
+        &mut self,
+        samples: &[f32],
+        opts: &LiveOptions,
+        _prompt: &str,
+        cancel: &CancelToken,
+    ) -> Result<String, EngineError> {
+        if cancel.is_canceled() {
+            return Err(EngineError::Canceled);
+        }
+        let language = opts.language.map(|language| language.code());
+        if let Err(err) = self.set_language(language) {
+            log::warn!("{err}; detecting language instead");
+            self.set_language(None)?;
+        }
+        humm_gigaam::GigaAmEngine::transcribe_live(self, samples)
+    }
+}
+
 impl LiveEngineSession for WhisperEngine {
     fn begin_live_session(&mut self) -> Result<(), EngineError> {
         WhisperEngine::begin_live_session(self)
@@ -202,6 +222,19 @@ pub trait LiveEngineFactory: Send + Sync {
         model_path: &Path,
         use_gpu: bool,
     ) -> Result<Box<dyn LiveEngineSession>, EngineError>;
+
+    /// Loads a live engine, applying GigaAM language and thread count.
+    /// The default ignores those and calls [`Self::load`].
+    fn load_for_session(
+        &self,
+        model_path: &Path,
+        use_gpu: bool,
+        language: Option<Language>,
+        gigaam_threads: u32,
+    ) -> Result<Box<dyn LiveEngineSession>, EngineError> {
+        let _ = (language, gigaam_threads);
+        self.load(model_path, use_gpu)
+    }
 
     /// Builds the API backend's [`LiveEngineSession`] from a resolved `cfg`
     /// (F-061b, design spec §10): `run_live_session`'s API arm calls this
@@ -245,8 +278,31 @@ impl LiveEngineFactory for RealLiveEngineFactory {
         model_path: &Path,
         use_gpu: bool,
     ) -> Result<Box<dyn LiveEngineSession>, EngineError> {
+        if model_path.is_dir() {
+            let engine = humm_gigaam::GigaAmEngine::load(model_path, None, 3, 30)?;
+            return Ok(Box::new(engine) as Box<dyn LiveEngineSession>);
+        }
         WhisperEngine::load(model_path, use_gpu)
             .map(|engine| Box::new(engine) as Box<dyn LiveEngineSession>)
+    }
+
+    fn load_for_session(
+        &self,
+        model_path: &Path,
+        use_gpu: bool,
+        language: Option<Language>,
+        gigaam_threads: u32,
+    ) -> Result<Box<dyn LiveEngineSession>, EngineError> {
+        if model_path.is_dir() {
+            let engine = humm_gigaam::GigaAmEngine::load(
+                model_path,
+                language.map(|language| language.code()),
+                gigaam_threads.max(1),
+                30,
+            )?;
+            return Ok(Box::new(engine) as Box<dyn LiveEngineSession>);
+        }
+        self.load(model_path, use_gpu)
     }
 
     fn load_api(&self, cfg: OpenAiEngineConfig) -> Box<dyn LiveEngineSession> {
@@ -614,6 +670,8 @@ pub struct LiveSessionRequest {
     /// skip model resolution/download and [`LiveEngineFactory::load`]
     /// entirely, calling [`LiveEngineFactory::load_api`] instead.
     pub api_config: Option<OpenAiEngineConfig>,
+    /// GigaAM CPU threads from Preferences. Ignored by other backends.
+    pub gigaam_threads: u32,
 }
 
 /// The session-thread handle `RecordingVm` holds while a real session is
@@ -1002,7 +1060,12 @@ pub fn run_live_session(
             sink(SessionMessage::Stopped { measurement: None });
             return;
         }
-        match deps.engine_factory.load(&model_path, request.use_gpu) {
+        match deps.engine_factory.load_for_session(
+            &model_path,
+            request.use_gpu,
+            request.live_options.language,
+            request.gigaam_threads,
+        ) {
             Ok(engine) => engine,
             Err(err) => {
                 sink(SessionMessage::Error(err.to_string()));
@@ -1946,6 +2009,7 @@ mod tests {
             translation_enqueue: None,
             prefix_samples: Vec::new(),
             api_config: None,
+            gigaam_threads: 3,
         }
     }
 

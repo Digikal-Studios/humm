@@ -243,6 +243,107 @@ pub fn write_docx(
     Ok(())
 }
 
+/// Writes Buzz's grouped speaker document (`docx_writer.py` `write_speaker_docx`).
+pub fn write_speaker_docx(
+    w: impl Write + Seek,
+    title: &str,
+    segments: &[Segment],
+    include_timestamps: bool,
+    unassigned_label: &str,
+) -> std::io::Result<()> {
+    let body = build_speaker_body(title, segments, include_timestamps, unassigned_label);
+    let document_xml = xml10_sanitize(&DOCUMENT_TEMPLATE.replace("{body}", &body));
+
+    let options = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .last_modified_time(zip::DateTime::default());
+
+    let mut writer = zip::ZipWriter::new(w);
+    writer.start_file("[Content_Types].xml", options)?;
+    writer.write_all(CONTENT_TYPES_XML.as_bytes())?;
+    writer.start_file("_rels/.rels", options)?;
+    writer.write_all(RELS_XML.as_bytes())?;
+    writer.start_file("word/document.xml", options)?;
+    writer.write_all(document_xml.as_bytes())?;
+    writer.finish()?;
+    Ok(())
+}
+
+fn build_speaker_body(
+    title: &str,
+    segments: &[Segment],
+    include_timestamps: bool,
+    unassigned_label: &str,
+) -> String {
+    let (groups, speaker_order) = crate::speaker_transcript::group_speaker_segments(
+        segments,
+        crate::export::DEFAULT_PARAGRAPH_SPLIT,
+    );
+    let mut body = heading_xml(title);
+    for group in groups {
+        if group.text.is_empty() {
+            continue;
+        }
+        let speaker_label = if group.speaker.is_empty() {
+            unassigned_label
+        } else {
+            group.speaker.as_str()
+        };
+        let color = crate::speaker_transcript::speaker_color(&group.speaker, &speaker_order)
+            .trim_start_matches('#');
+        let mut runs = vec![colored_run_xml(
+            &format!("● {speaker_label}"),
+            true,
+            Some(color),
+        )];
+        if include_timestamps {
+            let stamp = format!(
+                "  [{} – {}]",
+                crate::export::to_timestamp(group.start, '.'),
+                crate::export::to_timestamp(group.end, '.')
+            );
+            runs.push(colored_run_xml(&stamp, false, Some("666666")));
+        }
+        body.push_str(&paragraph_xml_runs(&runs, Some(40)));
+        body.push_str(&paragraph_xml_runs(
+            &[colored_run_xml(&group.text, false, Some("000000"))],
+            Some(220),
+        ));
+    }
+    body
+}
+
+fn colored_run_xml(text: &str, bold: bool, color: Option<&str>) -> String {
+    let mut props = String::new();
+    if bold {
+        props.push_str("<w:b/>");
+    }
+    if let Some(color) = color {
+        props.push_str(&format!(
+            r#"<w:color w:val="{}"/>"#,
+            color.trim_start_matches('#')
+        ));
+    }
+    let rpr = if props.is_empty() {
+        String::new()
+    } else {
+        format!("<w:rPr>{props}</w:rPr>")
+    };
+    let content = text
+        .split('\n')
+        .map(|part| format!(r#"<w:t xml:space="preserve">{}</w:t>"#, escape_text(part)))
+        .collect::<Vec<_>>()
+        .join("<w:br/>");
+    format!("<w:r>{rpr}{content}</w:r>")
+}
+
+fn paragraph_xml_runs(runs: &[String], spacing_after: Option<u32>) -> String {
+    let ppr = spacing_after
+        .map(|after| format!(r#"<w:pPr><w:spacing w:after="{after}"/></w:pPr>"#))
+        .unwrap_or_default();
+    format!("<w:p>{ppr}{}</w:p>", runs.concat())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

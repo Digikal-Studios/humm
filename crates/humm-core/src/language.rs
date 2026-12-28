@@ -115,6 +115,7 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("jw", "Javanese"),
     ("su", "Sundanese"),
     ("yue", "Cantonese"),
+    ("ky", "Kyrgyz"),
 ];
 
 const fn build_all() -> [Language; LANGUAGES.len()] {
@@ -180,7 +181,7 @@ mod tests {
 
     #[test]
     fn all_has_every_buzz_language() {
-        assert_eq!(Language::all().len(), 100);
+        assert_eq!(Language::all().len(), 101);
     }
 
     #[test]

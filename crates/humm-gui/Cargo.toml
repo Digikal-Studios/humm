@@ -17,6 +17,7 @@ humm-whisper = { path = "../humm-whisper", version = "0.1.1" }
 humm-audio = { path = "../humm-audio", version = "0.1.1" }
 humm-dfn = { path = "../humm-dfn", version = "0.1.1" }
 humm-diarize = { path = "../humm-diarize", version = "0.1.1" }
+humm-gigaam = { path = "../humm-gigaam", version = "0.1.1" }
 rtrb = { workspace = true }
 egui = { workspace = true }
 eframe = { workspace = true }
@@ -39,6 +40,14 @@ serde = { workspace = true }
 # gui.ron is eframe's RON persistence file. Reading the egui 0.35 TableState
 # entry needs the same format; ron is already in the lockfile through eframe.
 ron = "0.12"
+tray-icon = { workspace = true }
+
+# Linux tray-icon/muda create GTK menus. gtk::init must run before that, and
+# the GTK event loop must be pumped while the icon is alive. gio talks to the
+# session bus for a StatusNotifier host; x11rb checks for an XEmbed tray.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+x11rb = "0.13"
 
 [dev-dependencies]
 egui_kittest = { workspace = true }
